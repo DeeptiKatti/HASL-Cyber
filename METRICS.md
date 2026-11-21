@@ -1,0 +1,101 @@
+# METRICS.md: what every number means
+
+Every metric this project reports is one of:
+
+| Label | Meaning |
+|---|---|
+| **MEASURED** | Timed with a clock or counted by the code while it actually ran (e.g. `time.perf_counter()`, `os.path.getsize`, bytes received on a socket). |
+| **MODELED** | Computed from an equation and/or an *assumed parameter* (e.g. wireless delay from distance, radio energy, battery %). The inputs to the equation may be measured, but the result is still MODELED. |
+| **MEANINGLESS** | Produced by an untrained toy model. Logged only so the pipeline is complete; it must not be interpreted. |
+
+CSV column names carry the label as a suffix (`..._MEASURED`, `..._MODELED`, `..._MEANINGLESS`).
+
+> **Environment caveat:** all drones and the Base Station run on **one laptop** (Windows 11, CPU-only) and talk over the
+> **loopback network** (127.0.0.1). Loopback has no radio, so wireless delay, packet loss and radio energy can only be
+> MODELED. Socket transfer times are real, but they are loopback times, not radio times.
+
+---
+
+## 1. `outputs/logs/mission_log.csv` (Phase 0 backend, `hasl/network/backend.py`)
+
+One row per drone transmission received by the Base Station.
+
+| Column | Unit | Label | How it is obtained |
+|---|---|---|---|
+| `timestamp` | date-time | — | Wall clock when the row was written |
+| `source_drone` | — | — | Drone that sent the data |
+| `tier` | — | — | Weak / Medium / Strong (from `configs/default.yaml`) |
+| `route_path` | — | — | Route chosen by `hasl/swarm/routing.py` (still 5 random candidates; real PSO in Phase 2) |
+| `num_relays_MEASURED` | count | MEASURED | Number of intermediate drones in `route_path` (route length − source − Base Station). **Phase 0: relays do not forward yet**; the data goes over one direct TCP connection |
+| `total_distance_m_MODELED` | m | MODELED | Sum of Euclidean hop distances between *assumed* drone positions (seeded random in a 500 × 500 m area) |
+| `socket_transfer_s_MEASURED` | s | MEASURED | `time.time()` at the server after the last byte arrived − `time.time()` on the drone just before `sendall` (same machine, same clock). Loopback TCP, includes pickle deserialisation start |
+| `link_delay_s_MODELED` | s | MODELED | Σ over hops of `d × 1e-4 + 0.005` (formula kept from the July backend; constants are assumed, not derived). Replaced in Phase 3 by a bitrate + distance model |
+| `client_compute_s_MEASURED` | s | MEASURED | `time.perf_counter()` around the drone's **toy** front-end forward pass |
+| `payload_bytes_MEASURED` | bytes | MEASURED | Length of the byte string the server socket actually received (pickled payload incl. 196 × 512 float32 tensor) |
+| `jpeg_bytes_MEASURED` | bytes | MEASURED | `os.path.getsize` of the compressed JPEG the drone loaded |
+| `start_battery_pct_MODELED` | % | MODELED | Assumed starting battery (seeded uniform 65–100 %). **No energy is deducted in Phase 0**; per-drone energy accounting arrives in Phase 3 |
+| `staleness_tau_MEASURED` | updates | MEASURED | Base Station model version at arrival − version the drone started from |
+| `alpha_MODELED` | — | MODELED | α = 1 / (1 + τ)^γ, γ from config. **Logged only; not applied until Phase 4** (scaling logits, as the July code did, never changes the argmax prediction) |
+| `toy_prediction_class_MEANINGLESS` | class id | MEANINGLESS | argmax of an **untrained, randomly initialised** toy Transformer. Replaced by the real ViT in Phase 3 |
+
+## 2. Console metrics printed by `experiments/run_mission.py`
+
+| Printed value | Unit | Label | How |
+|---|---|---|---|
+| Stitching time | s | MEASURED | `perf_counter` around `stitch_images` (4 DOTA tiles) |
+| Original size / compressed size | KB | MEASURED | `os.path.getsize` of stitched map / compressed JPEG |
+| Compression ratio | × | MEASURED | original bytes ÷ compressed bytes. **Note:** the stitched map is itself saved as a JPEG by OpenCV, so this is JPEG(default quality) → JPEG(q = 50), not raw → JPEG. Phase 1 reports raw-pixel → JPEG with DCT/quantisation/Huffman internals |
+| Compression time | s | MEASURED | `perf_counter` around `compress_image` (includes file read/write) |
+| send→ACK time | s | MEASURED | Drone-side `perf_counter` from `sendall` start to ACK fully received (loopback) |
+
+## 3. Legacy file: `outputs/logs/mission_log_july.csv`
+
+The July 2026 runs (7 rows, kept unchanged because the report cites the
+`Drone_1 -> Drone_13 -> Drone_9 -> Base_Station` run). Produced by `legacy/cyber_comm_backend.py`.
+
+| Column | Unit | Label | Caveat |
+|---|---|---|---|
+| `Route_Path` | — | — | In the committed July code `pso_routing.py` had a SyntaxError, so the backend used its hard-coded fallback `Drone_1->Drone_4->Drone_9`. The first row (`Drone_1->Drone_13->Drone_9`) does **not** match that fallback; it was produced by a code version that is not in the repository, so how that route was chosen cannot be verified from the code. |
+| `Total_Distance_m` | m | MODELED | From assumed positions |
+| `Calculated_Latency_s` | s | MEASURED + MODELED **mixed** | Loopback socket time (measured) **plus** `d × 1e-4 + 0.005` per hop (modeled) |
+| `Compressed_Size_KB` | KB | MEASURED | File size of `compressed_map.jpg` |
+| `Remaining_Battery` | % | MODELED | The drone's **assumed starting** battery; it was never reduced (the relay drain in the server process was random and was lost) |
+| `Staleness` | updates | MEASURED | As above |
+| `Prediction_Class` | class id | MEANINGLESS | Untrained toy model |
+
+## 4. Legacy tensors: `outputs/tensors/received_tensor_Drone_1_202607*.pt`
+
+The nine July files contain **[1, 196, 512] float32 tensors from the July toy model** (random 512-dim linear projector +
+random linear layers). They are **not** ViT activations. Real ViT-B/16 smashed data is **[B, 197, 768]**
+(`hasl/models/split_vit.py`). New Phase 0 runs still write toy tensors here (same toy model) until Phase 3.
+
+## 5. Assumed parameters (all MODELED inputs, in `configs/default.yaml`)
+
+| Parameter | Value | Label | Source |
+|---|---|---|---|
+| `tiers.*.cpu_power_w` | Weak 2.0, Medium 3.5, Strong 5.0 W | assumed parameter (MODELED) | Shruti's evaluator `config.py` |
+| `tiers.*.tx_power_w` | Weak 1.2, Medium 1.5, Strong 2.0 W | assumed parameter (MODELED) | Shruti's evaluator `config.py` |
+| `tiers.*.battery_mah`, `battery_v` | Weak 1500 mAh @ 7.4 V; Medium 2500 mAh @ 7.7 V; Strong 5000 mAh @ 15.2 V | assumed parameter (MODELED) | Typical small-drone packs (team choice) |
+| Battery capacity (computed) | Weak 39,960 J; Medium 69,300 J; Strong 273,600 J | MODELED | `mAh / 1000 × 3600 × V` in `hasl/config.py::battery_capacity_j` |
+| `radio.e_elec_j_per_bit` | 50 nJ/bit | assumed parameter (MODELED) | Heinzelman et al., 2000 (first-order radio model) |
+| `radio.eps_amp_j_per_bit_m2` | 100 pJ/bit/m² | assumed parameter (MODELED) | Heinzelman et al., 2000 |
+| `radio.comm_range_m` | 200 m | assumed parameter (MODELED) | Team choice (used from Phase 2) |
+| `swarm.initial_battery_pct` | 65–100 % | assumed parameter (MODELED) | Kept from the July backend |
+| `swarm.area_m`, `base_station_pos` | 500 × 500 m, (250, 250) | assumed parameter (MODELED) | Kept from the July backend |
+| `tiers.*.vit_blocks` | Weak 2, Medium 4, Strong 6 | design setting | Number of real ViT blocks run on the drone (the cut point). **This is the main heterogeneity.** |
+| `tiers.*.torch_threads` | Weak 1, Medium 2, Strong 4 | **emulated hardware** | Limits CPU threads to mimic slower drone processors. Secondary to `vit_blocks`. Used from Phase 3 |
+| `scheduler.low_battery_pct` | 20 % | design setting | Shruti's rule: below 20 %, run the next lower tier's block count |
+
+Energy equations (`hasl/swarm/energy.py`), all MODELED:
+
+* Compute energy: `E_cpu = cpu_power_w × compute_time_s` (compute time is MEASURED)
+* Transmit: `E_tx = E_elec·k + ε_amp·k·d²` (k bits, d metres)
+* Receive: `E_rx = E_elec·k`
+
+> **Energy scope note.** Only **computation and communication** energy are modeled. **Flight / propulsion energy is
+> NOT modeled**, and it dominates a real drone's battery. Therefore the battery % change per transmission will be very
+> small (often < 0.01 %). **Joules are the main energy metric**; battery % is reported for completeness.
+
+> **Not reused:** Shruti's `energy / 15` battery drain, her `time.sleep()` compute, her random network delays and the
+> sync/async multipliers (`max × 1.2`, `mean × 0.85`, energy `× 1.15` / `× 0.90`) were not measurements and appear
+> nowhere in this project's results. See `legacy/shruti_evaluator/NOT_REAL_RESULTS.md`.

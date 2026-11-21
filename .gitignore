@@ -1,0 +1,33 @@
+# --- never commit: huge or machine-specific ---
+hasl-env/
+.venv/
+venv/
+dataset/
+checkpoints/
+checkpoints.zip
+*.zip
+.git_old_backup/
+
+# --- Python caches / build ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# --- generated outputs (regenerate by running experiments) ---
+outputs/tensors/
+*.pt
+*.pth
+
+# --- editors / OS ---
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+*.egg-info/
+.pytest_cache/

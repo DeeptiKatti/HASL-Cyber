@@ -1,0 +1,98 @@
+# HEAR-ViT / HASL — single source of truth for all settings.
+# Relative paths are resolved from the HASL project root (the folder that contains configs/).
+#
+# Every value below is a SETTING, not a result. Values marked
+# "assumed parameter (MODELED)" are inputs to equations, not measurements.
+
+paths:
+  dataset_root: dataset/DOTA/DOTAv1.5-1024/DOTAv1.5-1024   # read-only; never modified by code
+  train_images: images/train      # relative to dataset_root
+  val_images: images/val
+  test_images: images/test
+  train_labels: labels/train
+  val_labels: labels/val
+  outputs: outputs
+  logs: outputs/logs
+  figures: outputs/figures
+  tensors: outputs/tensors
+
+seeds:
+  python: 42
+  torch: 42
+  numpy: 42
+
+data:
+  image_size: 224
+  batch_size: 16
+  num_workers: 0
+  num_classes: 16        # DOTA v1.5 classes (multi-label target used from Phase 4)
+
+mission:                 # used by experiments/run_mission.py
+  stitch_tiles:          # relative to dataset_root/train_images; 1024x1024 tiles with 256 px overlap
+    - P0000_0_0.png
+    - P0000_0_768.png
+    - P0000_768_0.png
+    - P0000_768_768.png
+  jpeg_quality: 50
+  source_drone: Drone_1
+  server_start_timeout_s: 30
+  client_timeout_s: 120
+
+network:
+  host: 127.0.0.1
+  port: 29500
+  socket_timeout_s: 30
+
+model:
+  name: vit_base_patch16_224
+  pretrained: true
+  total_blocks: 12
+
+swarm:
+  num_drones: 15
+  area_m: [500, 500]               # deployment area (x, y), metres
+  base_station_pos: [250, 250]
+  initial_battery_pct: [65, 100]   # uniform random start range, % (assumed parameter (MODELED))
+  tier_pattern: [Weak, Medium, Strong]   # Drone_i gets tier_pattern[(i-1) % 3]
+
+# Heterogeneous drone tiers.
+#   vit_blocks : number of ViT encoder blocks run ON THE DRONE (the cut point). The Base Station runs the rest.
+#   cpu_power_w, tx_power_w : from Shruti's evaluator config.py — assumed parameter (MODELED)
+#   battery_mah, battery_v   : assumed parameter (MODELED); Joules computed in code = mAh/1000 * 3600 * V
+#   torch_threads            : emulated hardware (limits CPU threads to mimic a weaker processor)
+tiers:
+  Weak:
+    vit_blocks: 2
+    cpu_power_w: 2.0
+    tx_power_w: 1.2
+    battery_mah: 1500
+    battery_v: 7.4
+    torch_threads: 1
+  Medium:
+    vit_blocks: 4
+    cpu_power_w: 3.5
+    tx_power_w: 1.5
+    battery_mah: 2500
+    battery_v: 7.7
+    torch_threads: 2
+  Strong:
+    vit_blocks: 6
+    cpu_power_w: 5.0
+    tx_power_w: 2.0
+    battery_mah: 5000
+    battery_v: 15.2
+    torch_threads: 4
+
+scheduler:
+  low_battery_pct: 20.0   # below this, the drone drops to the next lower tier's vit_blocks
+  tier_order: [Weak, Medium, Strong]   # lowest -> highest
+
+# First-order radio energy model (Heinzelman et al., 2000) — assumed parameter (MODELED)
+#   E_tx(k, d) = E_elec * k + eps_amp * k * d^2      E_rx(k) = E_elec * k     (k in bits, d in metres)
+radio:
+  e_elec_j_per_bit: 50.0e-9
+  eps_amp_j_per_bit_m2: 100.0e-12
+  comm_range_m: 200.0     # assumed parameter (MODELED): max single-hop distance (used from Phase 2)
+
+async:
+  staleness_gamma: 1.0    # alpha = 1 / (1 + tau)^gamma

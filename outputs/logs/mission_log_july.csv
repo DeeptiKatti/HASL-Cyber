@@ -1,0 +1,8 @@
+Timestamp,Source_Drone,Tier,Route_Path,Total_Distance_m,Calculated_Latency_s,Compressed_Size_KB,Remaining_Battery,Staleness,Prediction_Class
+02:49:39,Drone_1,Weak,Drone_1->Drone_13->Drone_9->Base_Station,548.78,0.0699,198.05,72%,0,4
+08:48:35,Drone_1,Weak,Drone_1->Drone_4->Drone_9->Base_Station,480.95,0.0641,198.05,72%,0,4
+08:57:06,Drone_1,Weak,Drone_1->Drone_4->Drone_9->Base_Station,480.95,0.0641,198.05,72%,1,4
+09:05:00,Drone_1,Weak,Drone_1->Drone_4->Drone_9->Base_Station,480.95,0.0651,198.05,72%,0,4
+09:07:26,Drone_1,Weak,Drone_1->Drone_4->Drone_9->Base_Station,480.95,0.0636,198.05,72%,1,4
+11:14:56,Drone_1,Weak,Drone_1->Drone_4->Drone_9->Base_Station,480.95,0.0954,198.05,72%,2,4
+16:22:22,Drone_1,Weak,Drone_1->Drone_4->Drone_9->Base_Station,480.95,0.0646,198.05,72%,0,4
