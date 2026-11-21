@@ -15,6 +15,7 @@ paths:
   logs: outputs/logs
   figures: outputs/figures
   tensors: outputs/tensors
+  compression: outputs/compression   # Phase 1: input PNGs and encoded JPEGs
 
 seeds:
   python: 42
@@ -37,6 +38,13 @@ mission:                 # used by experiments/run_mission.py
   source_drone: Drone_1
   server_start_timeout_s: 30
   client_timeout_s: 120
+
+compression:            # used by experiments/run_compression.py (Phase 1)
+  qualities: [50]
+  subsampling: "4:2:0"   # same as OpenCV's default, so the comparison is like-for-like
+  repeats: 3             # each encode is timed this many times; the median is reported
+  tile: P0000_0_0.png    # 1024x1024 DOTA tile (train split)
+  frame_size: [720, 480] # (width, height): tile centre-cropped to 3:2, then resized (INTER_AREA)
 
 network:
   host: 127.0.0.1

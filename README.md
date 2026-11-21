@@ -50,7 +50,7 @@ python -m experiments.run_mission   # one end-to-end mission
 | Phase | Content | State |
 |---|---|---|
 | 0 | Bug fixes, package layout, config, tests | done |
-| 1 | JPEG internals (DCT, quantisation, Huffman, bitstream), measured | planned |
+| 1 | JPEG internals (DCT, quantisation, Huffman, bitstream), measured: `python -m experiments.run_compression` | done |
 | 2 | Real PSO routing | planned |
 | 3 | Real multi-hop swarm network (TCP/UDP, real ViT split per tier, energy) | planned |
 | 4 | Async split learning with staleness-weighted updates vs sync | planned |

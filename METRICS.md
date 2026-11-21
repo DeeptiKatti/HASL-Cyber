@@ -48,6 +48,73 @@ One row per drone transmission received by the Base Station.
 | Compression time | s | MEASURED | `perf_counter` around `compress_image` (includes file read/write) |
 | send→ACK time | s | MEASURED | Drone-side `perf_counter` from `sendall` start to ACK fully received (loopback) |
 
+## 2b. `outputs/logs/compression_results.csv` (Phase 1, `experiments/run_compression.py`)
+
+One row per image × JPEG quality. Encoder: our numpy baseline JPEG (`hasl/imaging/jpeg_codec.py`):
+JFIF, SOF0, 8-bit, 4:2:0 chroma subsampling, standard Huffman tables (ITU-T T.81 Annex K), libjpeg quality scaling.
+**Every column in this file is MEASURED**: counted from the encoder's real arrays/bytes, timed with
+`time.perf_counter()`, or computed directly from real pixels (PSNR, ratios). Nothing is modeled.
+
+Images (all start from lossless PNG pixels, never from a JPEG):
+
+| `image_id` | What it is |
+|---|---|
+| `frame_720x480` | DOTA tile `P0000_0_0.png` **centre-cropped to 1024×683 (3:2) and resized to 720×480** with `INTER_AREA`. A synthetic frame-sized image, **not a real camera frame**. Its PNG is written by OpenCV with default settings |
+| `dota_tile_1024` | The original 1024×1024 DOTA v1.5 PNG tile (`png_bytes` = the dataset file's size) |
+| `stitched_map` | OpenCV Stitcher (PANORAMA) of the 4 overlapping DOTA PNG tiles from `configs/default.yaml → mission.stitch_tiles`, saved as PNG (OpenCV defaults). Its size depends on the stitcher's warp (here 1803×1787) and includes black borders outside the warped area |
+
+| Column | Unit | Meaning |
+|---|---|---|
+| `width`, `height` | px | Image size (before padding to whole 16×16 MCUs) |
+| `quality` | 1–100 | JPEG quality (scales the Annex K quantisation tables like libjpeg) |
+| `subsampling` | — | Chroma subsampling (`4:2:0` = Cb, Cr at half width and half height) |
+| `raw_bytes_MEASURED` | bytes | **"Before" size** = W × H × 3 (8-bit RGB pixels) |
+| `png_bytes_MEASURED` | bytes | Size of the lossless PNG file of the same pixels (for reference) |
+| `ycbcr_samples_MEASURED` | samples | Samples after colour conversion + subsampling + padding (4:2:0 → 1.5 per pixel instead of 3) |
+| `dct_coefficients_MEASURED` | count | Coefficients produced by the 8×8 DCT (= padded samples) |
+| `nonzero_after_quant_MEASURED` | count | Coefficients that are still non-zero after quantisation |
+| `zero_fraction_after_quant_MEASURED` | 0–1 | 1 − non-zero / total. Quantisation is the lossy step that creates these zeros |
+| `dc_symbols_MEASURED` | count | One DC-difference symbol per 8×8 block |
+| `ac_symbols_MEASURED` | count | (run, size) symbols, one per non-zero AC coefficient |
+| `zrl_symbols_MEASURED` | count | ZRL symbols (a run of 16 zeros) |
+| `eob_symbols_MEASURED` | count | End-of-block symbols (block ends in zeros) |
+| `huffman_code_bits_MEASURED` | bits | Total length of the Huffman codes written |
+| `amplitude_bits_MEASURED` | bits | Extra bits that give each coefficient's exact value |
+| `entropy_bits_MEASURED` | bits | Huffman + amplitude bits (the entropy-coded data) |
+| `stuffed_bytes_MEASURED` | bytes | 0x00 bytes inserted after every 0xFF in the scan (byte stuffing) |
+| `header_bytes_MEASURED` | bytes | SOI + APP0 + DQT + SOF0 + DHT + SOS + EOI |
+| `scan_bytes_MEASURED` | bytes | ⌈entropy_bits / 8⌉ + stuffed bytes |
+| `jpeg_bytes_MEASURED` | bytes | **"After" size** = header + scan = size of the .jpg file written |
+| `ratio_raw_to_jpeg_MEASURED` | × | raw_bytes / jpeg_bytes (**the compression ratio**) |
+| `ratio_png_to_jpeg_MEASURED` | × | png_bytes / jpeg_bytes |
+| `bits_per_pixel_MEASURED` | bpp | 8 × jpeg_bytes / (W × H) |
+| `t_colour_s_MEASURED` | s | Padding + RGB→YCbCr + 4:2:0 subsampling + level shift |
+| `t_dct_s_MEASURED` | s | Block split + 2-D DCT |
+| `t_quant_s_MEASURED` | s | Divide by Q and round |
+| `t_rle_s_MEASURED` | s | MCU ordering, zig-zag, DC differences, run-length symbols |
+| `t_huffman_s_MEASURED` | s | Huffman code look-up for every symbol |
+| `t_bitstream_s_MEASURED` | s | Bit packing + byte stuffing + headers |
+| `t_total_s_MEASURED` | s | Sum of the six stages |
+| `decoded_by_opencv_MEASURED` | bool | Our **.jpg file** was decoded by `cv2.imdecode` with the right shape (validity check) |
+| `psnr_db_MEASURED` | dB | PSNR of our decoded JPEG vs the original RGB pixels: 10·log10(255² / MSE) over all channels |
+| `opencv_jpeg_bytes_MEASURED` | bytes | OpenCV `imencode` at the same quality, 4:2:0, `JPEG_OPTIMIZE=0` (standard tables) |
+| `opencv_psnr_db_MEASURED` | dB | PSNR of OpenCV's JPEG |
+| `opencv_encode_s_MEASURED` | s | Time of the OpenCV `imencode` call |
+| `size_diff_vs_opencv_pct_MEASURED` | % | 100 × (ours − OpenCV) / OpenCV |
+| `psnr_diff_vs_opencv_db_MEASURED` | dB | ours − OpenCV |
+| `timing_repeats` | count | Each encode is run this many times; times are the **median**. The output bytes are identical every time (checked) |
+
+Notes:
+* **Timings depend on the implementation.** Ours is Python/numpy; OpenCV's is optimised C (libjpeg-turbo with SIMD).
+  So **stage timings show where the work goes**; they are *not* a speed comparison with OpenCV, and *not* the time a
+  drone's hardware encoder would take. All times are on this laptop (Ryzen 7 7730U, CPU only).
+* Why the sizes differ slightly from OpenCV: libjpeg uses an integer DCT and fixed-point colour conversion, and
+  OpenCV writes a slightly different APP0 header. We use floating point. The quantisation and Huffman tables are
+  identical (checked in `tests/test_jpeg.py`).
+* Figures: `outputs/figures/jpeg_block_example.png` (one real 8×8 luminance block through DCT → Q → quantised →
+  zig-zag → run-length symbols) and `outputs/figures/jpeg_original_vs_compressed.png` (original vs our JPEG, with
+  sizes, ratio, PSNR and 128×128 centre crops).
+
 ## 3. Legacy file: `outputs/logs/mission_log_july.csv`
 
 The July 2026 runs (7 rows, kept unchanged because the report cites the

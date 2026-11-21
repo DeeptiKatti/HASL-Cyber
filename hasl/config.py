@@ -47,8 +47,8 @@ def load_config(path=DEFAULT_CONFIG):
 
 
 def ensure_output_dirs(cfg):
-    """Create outputs/, logs/, figures/, tensors/ if missing."""
-    for key in ("outputs", "logs", "figures", "tensors"):
+    """Create outputs/, logs/, figures/, tensors/, compression/ if missing."""
+    for key in ("outputs", "logs", "figures", "tensors", "compression"):
         os.makedirs(cfg["paths"][key], exist_ok=True)
 
 
