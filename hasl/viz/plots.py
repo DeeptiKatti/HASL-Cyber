@@ -9,6 +9,7 @@ until the window is closed (and would hang the backend). We use the
 non-interactive "Agg" backend and only savefig().
 """
 
+import math
 import os
 
 import numpy as np
@@ -19,37 +20,126 @@ matplotlib.use("Agg")  # no GUI windows, ever
 import matplotlib.pyplot as plt  # noqa: E402
 
 
-def plot_pso_network(drone_positions, route, base_station, output_path):
-    """Plot all drones, the Base Station, and the selected route; save to output_path."""
-    fig, ax = plt.subplots(figsize=(8, 8))
+_INK = "#1F2328"        # primary text
+_INK_MUTED = "#57606A"  # secondary text
+_GRID = "#D0D7DE"       # recessive grid / links
+_ACCENT = "#0969DA"     # the one highlighted series (chosen route, PSO curve)
+_TIER_MARKER = {"Weak": "o", "Medium": "s", "Strong": "^"}
 
-    for drone, pos in drone_positions.items():
-        ax.scatter(pos[0], pos[1], s=80)
-        ax.text(pos[0] + 5, pos[1] + 5, drone, fontsize=8)
 
-    ax.scatter(base_station[0], base_station[1], marker="*", s=300, label="Base Station")
-    ax.text(base_station[0] + 5, base_station[1] + 5, "Base Station", fontsize=10, fontweight="bold")
-
-    for i in range(len(route) - 1):
-        p1 = base_station if route[i] == "Base_Station" else drone_positions[route[i]]
-        p2 = base_station if route[i + 1] == "Base_Station" else drone_positions[route[i + 1]]
-        ax.plot([p1[0], p2[0]], [p1[1], p2[1]], linewidth=2)
-
-    ax.set_title("Selected Communication Route")
-    ax.set_xlabel("X Position (m)")
-    ax.set_ylabel("Y Position (m)")
-    ax.grid(True)
-    ax.legend()
-
+def _save(fig, output_path, dpi=150):
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-    fig.savefig(output_path)
+    fig.savefig(output_path, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
     return output_path
 
 
+# =========================================================================== Phase 2: routing figures
+def plot_route(coords, adj, route, tiers, batteries, comm_range, title, output_path):
+    """
+    coords: {node: (x, y)} incl. "Base_Station"; adj: {node: [neighbours]} (comm-range graph);
+    route: the EXACT route returned by the router; tiers / batteries: {drone: ...}.
+    Light grey = every link within comm range; blue = the chosen route.
+    """
+    from matplotlib.lines import Line2D
+
+    BS = "Base_Station"
+    fig, ax = plt.subplots(figsize=(7.2, 7.2))
+    drawn = set()
+    for a, nbrs in adj.items():
+        for b in nbrs:
+            e = tuple(sorted((a, b)))
+            if e in drawn:
+                continue
+            drawn.add(e)
+            ax.plot(*zip(coords[a], coords[b]), color=_GRID, linewidth=0.8, zorder=1)
+    for a, b in zip(route[:-1], route[1:]):
+        ax.annotate("", xy=coords[b], xytext=coords[a], zorder=3,
+                    arrowprops=dict(arrowstyle="-|>", color=_ACCENT, lw=2.4, mutation_scale=16,
+                                    shrinkA=7, shrinkB=9))
+    on_route = set(route)
+    for n, (x, y) in coords.items():
+        if n == BS:
+            continue
+        role_src, role_relay = n == route[0], n in on_route and n not in (route[0], BS)
+        face = _ACCENT if (role_src or role_relay) else "white"
+        ax.scatter(x, y, s=110 if role_src else 70, marker=_TIER_MARKER[tiers[n]], facecolor=face,
+                   edgecolor=_INK if not role_src else _ACCENT, linewidth=1.6 if role_src else 1.0, zorder=4)
+        label = f"{n.replace('Drone_', 'D')} ({batteries[n]:.0f}%)"
+        # put the label on the side (of 4 options) farthest from other nodes, to avoid overlaps
+        offsets = [(7, 7, "left"), (-7, 7, "right"), (7, -14, "left"), (-7, -14, "right")]
+        others = [c for m, c in coords.items() if m != n]
+        def clearance(o):
+            lx, ly = x + o[0] + (25 if o[2] == "left" else -25), y + o[1]
+            return min(math.dist((lx, ly), c) for c in others)
+        dx, dy, ha = max(offsets, key=clearance)
+        ax.text(x + dx, y + dy, label, fontsize=7.5, zorder=5, ha=ha,
+                color=_INK if n in on_route else _INK_MUTED, weight="bold" if n in on_route else "normal")
+    bx, by = coords[BS]
+    ax.scatter(bx, by, marker="*", s=420, facecolor=_INK, edgecolor="white", linewidth=1.2, zorder=6)
+    ax.text(bx + 9, by - 16, "Base Station", fontsize=8.5, color=_INK, weight="bold")
+
+    legend = [
+        Line2D([], [], color=_GRID, lw=1.2, label=f"link within comm range ({comm_range:.0f} m)"),
+        Line2D([], [], color=_ACCENT, lw=2.4, label="chosen route"),
+        Line2D([], [], ls="", marker="o", mfc="white", mec=_INK, label="Weak tier"),
+        Line2D([], [], ls="", marker="s", mfc="white", mec=_INK, label="Medium tier"),
+        Line2D([], [], ls="", marker="^", mfc="white", mec=_INK, label="Strong tier"),
+        Line2D([], [], ls="", marker="*", mfc=_INK, mec=_INK, ms=12, label="Base Station"),
+    ]
+    ax.legend(handles=legend, loc="upper center", bbox_to_anchor=(0.5, -0.08), ncol=3, fontsize=8, frameon=False)
+    ax.set_xlim(-20, 520)
+    ax.set_ylim(-20, 520)
+    ax.set_aspect("equal")
+    ax.set_xlabel("x (m)  [MODELED positions]", color=_INK_MUTED, fontsize=9)
+    ax.set_ylabel("y (m)", color=_INK_MUTED, fontsize=9)
+    ax.tick_params(colors=_INK_MUTED, labelsize=8)
+    for s in ax.spines.values():
+        s.set_color(_GRID)
+    ax.set_title(title, fontsize=9.5, color=_INK, loc="left")
+    return _save(fig, output_path)
+
+
+def plot_pso_convergence(panels, output_path, ylabel="fitness F (lower is better)"):
+    """
+    Small multiples, one panel per source drone (single series each, so no colour legend needed).
+    panels: list of {source, history (gbest F per iteration), converged_at, dijkstra_f, optimal_f}
+    """
+    n = len(panels)
+    fig, axes = plt.subplots(1, n, figsize=(3.3 * n, 3.4), sharex=False)
+    axes = np.atleast_1d(axes)
+    for ax, p in zip(axes, panels):
+        h = p["history"]
+        if p.get("mean_history"):
+            m = p["mean_history"]
+            ax.plot(range(len(m)), m, color=_INK_MUTED, lw=1.2, alpha=0.8, label="swarm mean of personal bests")
+        ax.plot(range(len(h)), h, color=_ACCENT, lw=2, label="PSO global best F")
+        ax.axhline(p["dijkstra_f"], color=_INK_MUTED, lw=1.2, ls="--", label="Dijkstra route F")
+        ax.scatter([p["converged_at"]], [h[p["converged_at"]]], s=40, color=_ACCENT, zorder=3,
+                   edgecolor="white", linewidth=1.5)
+        ax.annotate(f"converged at it. {p['converged_at']}", (p["converged_at"], h[p["converged_at"]]),
+                    textcoords="offset points", xytext=(6, 10), fontsize=7.5, color=_INK)
+        finite = [v for v in list(h) + list(p.get("mean_history") or [])
+                  if v == v and v < 1e3 * max(1.0, abs(p["dijkstra_f"]))]
+        lo = min(finite + [p["dijkstra_f"]])
+        hi = max(finite + [p["dijkstra_f"]])
+        pad = max(5.0, 0.08 * (hi - lo))
+        ax.set_ylim(lo - pad, hi + pad)
+        ax.set_title(f"{p['source']}", fontsize=10, color=_INK)
+        ax.set_xlabel("iteration", fontsize=8.5, color=_INK_MUTED)
+        ax.tick_params(colors=_INK_MUTED, labelsize=8)
+        ax.grid(True, color=_GRID, lw=0.6)
+        for s in ax.spines.values():
+            s.set_color(_GRID)
+    axes[0].set_ylabel(ylabel, fontsize=8.5, color=_INK_MUTED)
+    axes[0].legend(fontsize=7.5, frameon=False, loc="upper right")
+    fig.suptitle("PSO convergence (MEASURED run of the algorithm; F computed from MODELED positions + battery)",
+                 fontsize=10.5, color=_INK)
+    fig.tight_layout()
+    return _save(fig, output_path)
+
+
 # =========================================================================== Phase 1: JPEG figures
-_INK = "#1F2328"        # primary text
-_INK_MUTED = "#57606A"  # secondary text
 
 
 def _annotate_grid(ax, values, fmt, cmap, norm):

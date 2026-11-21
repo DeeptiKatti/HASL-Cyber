@@ -23,6 +23,20 @@ def test_battery_capacity_joules(cfg):
     assert battery_capacity_j(cfg["tiers"]["Strong"]) == pytest.approx(273_600)
 
 
+def test_numeric_parameters_are_numbers(cfg):
+    """YAML 1.1 reads e.g. 6.0e6 (no exponent sign) as a STRING; catch that for every numeric setting."""
+    def walk(d, path=""):
+        for k, v in d.items():
+            if isinstance(v, dict):
+                yield from walk(v, f"{path}{k}.")
+            else:
+                yield f"{path}{k}", v
+    numeric_sections = ("radio", "routing", "tiers", "scheduler", "async", "swarm", "compression")
+    for key, v in walk({k: cfg[k] for k in numeric_sections}):
+        if isinstance(v, str):
+            assert key in ("routing.fitness", "compression.subsampling", "compression.tile"), f"{key} = {v!r} is a string"
+
+
 def test_tier_blocks(cfg):
     assert [cfg["tiers"][t]["vit_blocks"] for t in ("Weak", "Medium", "Strong")] == [2, 4, 6]
 

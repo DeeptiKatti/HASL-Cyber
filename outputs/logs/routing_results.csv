@@ -1,0 +1,16 @@
+source,tier,feasible,route,relays_MEASURED,distance_m_MODELED,transmitter_battery_avg_pct_MODELED,fitness_pso_MODELED,fitness_dijkstra_MODELED,fitness_optimal_MODELED,pso_vs_dijkstra,pso_is_optimal,iterations_to_converge_MEASURED,iterations_run_MEASURED,time_s_MEASURED,dijkstra_route,dijkstra_relays_MEASURED,dijkstra_distance_m_MODELED,dijkstra_time_s_MEASURED,exhaustive_routes_enumerated_MEASURED,exhaustive_time_s_MEASURED,pso_optimal_rate_over_seeds_MEASURED,pso_beats_or_equals_dijkstra_rate_over_seeds_MEASURED
+Drone_1,Weak,True,Drone_1->Drone_8->Base_Station,1,278.78,86.00,244.3750,244.3750,244.3750,equal,True,0,30,0.0393,Drone_1->Drone_8->Base_Station,1,278.78,0.000122,8364,0.0801,1.00,1.00
+Drone_2,Medium,True,Drone_2->Base_Station,0,184.72,82.00,151.9187,151.9187,151.9187,equal,True,0,30,0.0130,Drone_2->Base_Station,0,184.72,0.000124,5737,0.0474,1.00,1.00
+Drone_3,Strong,True,Drone_3->Drone_10->Base_Station,1,237.23,83.00,204.0326,204.0326,204.0326,equal,True,1,31,0.0147,Drone_3->Drone_10->Base_Station,1,237.23,0.000108,8907,0.0744,1.00,1.00
+Drone_4,Weak,True,Drone_4->Drone_8->Base_Station,1,274.53,99.50,234.7336,234.7336,234.7336,equal,True,0,30,0.0122,Drone_4->Drone_8->Base_Station,1,274.53,0.000105,4183,0.0371,1.00,1.00
+Drone_5,Medium,True,Drone_5->Drone_2->Base_Station,1,331.97,87.00,297.1668,299.4607,297.1668,better,True,0,30,0.0141,Drone_5->Drone_6->Base_Station,1,331.86,0.000116,8564,0.0703,1.00,1.00
+Drone_6,Strong,True,Drone_6->Base_Station,0,191.00,70.00,163.0026,163.0026,163.0026,equal,True,0,30,0.0126,Drone_6->Base_Station,0,191.00,0.000109,4183,0.0351,1.00,1.00
+Drone_7,Weak,True,Drone_7->Drone_10->Base_Station,1,248.63,95.00,210.6260,210.6260,210.6260,equal,True,0,30,0.0141,Drone_7->Drone_10->Base_Station,1,248.63,0.000121,8707,0.0724,1.00,1.00
+Drone_8,Medium,True,Drone_8->Base_Station,0,188.83,100.00,148.8306,148.8306,148.8306,equal,True,0,30,0.0107,Drone_8->Base_Station,0,188.83,0.000091,8363,0.0783,1.00,1.00
+Drone_9,Strong,True,Drone_9->Base_Station,0,142.62,99.00,103.0184,103.0184,103.0184,equal,True,0,30,0.0141,Drone_9->Base_Station,0,142.62,0.000110,4050,0.0345,1.00,1.00
+Drone_10,Weak,True,Drone_10->Base_Station,0,119.44,93.00,82.2362,82.2362,82.2362,equal,True,0,30,0.0145,Drone_10->Base_Station,0,119.44,0.000102,4898,0.0410,1.00,1.00
+Drone_11,Medium,True,Drone_11->Drone_12->Base_Station,1,310.71,70.00,282.7084,282.7084,282.7084,equal,True,0,30,0.0117,Drone_11->Drone_12->Base_Station,1,310.71,0.000099,8773,0.0781,1.00,1.00
+Drone_12,Strong,True,Drone_12->Base_Station,0,112.27,75.00,82.2720,82.2720,82.2720,equal,True,0,30,0.0118,Drone_12->Base_Station,0,112.27,0.000096,8773,0.0757,1.00,1.00
+Drone_13,Weak,True,Drone_13->Drone_9->Base_Station,1,221.82,92.50,184.8206,184.8206,184.8206,equal,True,0,30,0.0145,Drone_13->Drone_9->Base_Station,1,221.82,0.000115,5093,0.0414,0.90,0.90
+Drone_14,Medium,True,Drone_14->Drone_11->Drone_12->Base_Station,2,415.05,72.67,385.9873,385.9873,385.9873,equal,True,0,30,0.0152,Drone_14->Drone_11->Drone_12->Base_Station,2,415.05,0.000100,8773,0.0810,1.00,1.00
+Drone_15,Strong,True,Drone_15->Drone_2->Base_Station,1,283.80,84.00,250.2045,250.2045,250.2045,equal,True,0,30,0.0141,Drone_15->Drone_2->Base_Station,1,283.80,0.000115,7558,0.0623,0.90,0.90

@@ -15,6 +15,7 @@ STATUS — this file is TEMPORARY and gets rebuilt in Phase 3:
 Phase 0 fixes vs the old file:
   * source drone passed in by the caller (was hard-coded "Drone_2" in the routing call)
   * routing import works now (pso_routing SyntaxError fixed) -> no more silent fallback route
+    (Phase 2: route now comes from the real PSO in hasl/swarm/routing.py)
   * clean shutdown: server exits after --max-clients clients or --idle-timeout seconds
   * prints "BASE_STATION_READY" once listening, so callers need no fixed sleep
   * REMOVED invented numbers: fallback input `torch.randn` + `random.uniform(120,450)` KB size,
@@ -300,15 +301,18 @@ def run_drone_client(drone_name, client_version=0, image_path=None, cfg=None, ro
     compute_time = time.perf_counter() - t0
 
     if route is None:
-        from hasl.swarm.routing import find_optimal_route
-        route = find_optimal_route(
-            source_drone=drone_name,
-            drone_positions={n: d.pos for n, d in swarm.items()},
-            battery_levels={n: d.start_battery_pct for n, d in swarm.items()},
-            base_station=bs_pos,
-            rng=random.Random(cfg["seeds"]["python"]),
-            figure_path=os.path.join(cfg["paths"]["figures"], f"route_{drone_name}.png"),
+        from hasl.swarm.routing import pso_route
+        res = pso_route(
+            drone_name,
+            {n: d.pos for n, d in swarm.items()},
+            {n: d.start_battery_pct for n, d in swarm.items()},
+            bs_pos, cfg,
         )
+        if not res.feasible:
+            raise RuntimeError(f"{drone_name}: no route to the Base Station within comm range")
+        route = res.route
+        print(f"[{drone_name}] PSO route: {' -> '.join(route)} | relays {res.relays} | "
+              f"{res.distance_m:.1f} m | F = {res.fitness:.2f} | converged at iteration {res.iterations_to_converge}")
 
     print(f"\n[{drone_name}] Planned route (relays do NOT forward yet; one direct TCP link until Phase 3):")
     for i, (a, b) in enumerate(zip(route[:-1], route[1:]), 1):

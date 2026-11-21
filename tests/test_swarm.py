@@ -1,14 +1,8 @@
-import os
-import random
-
-import matplotlib.pyplot as plt
 import pytest
 
 from hasl.swarm.energy import compute_energy_j, radio_rx_energy_j, radio_tx_energy_j
-from hasl.swarm.routing import find_optimal_route
 from hasl.swarm.scheduler import BatteryAwareScheduler
 from hasl.swarm.swarm import build_swarm
-from hasl.viz.plots import plot_pso_network
 
 
 # ---------- swarm / drone
@@ -46,25 +40,3 @@ def test_energy_equations(cfg):
     # 1000 bits over 100 m: 50e-9*1000 + 100e-12*1000*100^2 = 5e-5 + 1e-3
     assert radio_tx_energy_j(1000, 100, r) == pytest.approx(1.05e-3)
     assert radio_rx_energy_j(1000, r) == pytest.approx(5e-5)
-
-
-# ---------- routing (old algorithm, SyntaxError fixed)
-def test_route_from_given_source(cfg, tmp_path):
-    swarm = build_swarm(15, cfg)
-    pos = {n: d.pos for n, d in swarm.items()}
-    bat = {n: d.start_battery_pct for n, d in swarm.items()}
-    fig = tmp_path / "route.png"
-    r1 = find_optimal_route("Drone_7", pos, bat, (250, 250), rng=random.Random(1), figure_path=str(fig), verbose=False)
-    r2 = find_optimal_route("Drone_7", pos, bat, (250, 250), rng=random.Random(1), verbose=False)
-    assert r1[0] == "Drone_7" and r1[-1] == "Base_Station" and len(r1) == 4
-    assert len(set(r1)) == 4
-    assert r1 == r2
-    assert os.path.getsize(fig) > 0
-
-
-def test_plot_never_calls_show(tmp_path, monkeypatch):
-    def boom(*a, **k):
-        raise AssertionError("plt.show() must not be called")
-    monkeypatch.setattr(plt, "show", boom)
-    out = plot_pso_network({"A": (0, 0), "B": (10, 10)}, ["A", "B", "Base_Station"], (5, 5), str(tmp_path / "p.png"))
-    assert os.path.getsize(out) > 0

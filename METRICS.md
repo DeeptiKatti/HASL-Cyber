@@ -25,7 +25,7 @@ One row per drone transmission received by the Base Station.
 | `timestamp` | date-time | — | Wall clock when the row was written |
 | `source_drone` | — | — | Drone that sent the data |
 | `tier` | — | — | Weak / Medium / Strong (from `configs/default.yaml`) |
-| `route_path` | — | — | Route chosen by `hasl/swarm/routing.py` (still 5 random candidates; real PSO in Phase 2) |
+| `route_path` | — | — | Route chosen by the PSO in `hasl/swarm/routing.py` (Phase 2; rows written before Phase 2 used 5 random candidates) |
 | `num_relays_MEASURED` | count | MEASURED | Number of intermediate drones in `route_path` (route length − source − Base Station). **Phase 0: relays do not forward yet**; the data goes over one direct TCP connection |
 | `total_distance_m_MODELED` | m | MODELED | Sum of Euclidean hop distances between *assumed* drone positions (seeded random in a 500 × 500 m area) |
 | `socket_transfer_s_MEASURED` | s | MEASURED | `time.time()` at the server after the last byte arrived − `time.time()` on the drone just before `sendall` (same machine, same clock). Loopback TCP, includes pickle deserialisation start |
@@ -115,6 +115,52 @@ Notes:
   zig-zag → run-length symbols) and `outputs/figures/jpeg_original_vs_compressed.png` (original vs our JPEG, with
   sizes, ratio, PSNR and 128×128 centre crops).
 
+## 2c. `outputs/logs/routing_results.csv` (Phase 2, `experiments/run_routing.py`)
+
+One row per **source drone** of the 15-drone swarm (comm range 200 m, Base Station at (250, 250)).
+
+**How routing works (for the viva):** two nodes are neighbours only within `comm_range_m`. PSO uses *random keys*:
+each particle holds one number in [0, 1] per node; the route is decoded from the source by always moving to the
+*unvisited* neighbour with the highest key until the Base Station is reached (so routes can never loop). A walk that
+gets stuck is invalid and gets fitness `invalid_penalty + remaining distance`. Particles move with
+`v ← w·v + c1·r1·(pbest − x) + c2·r2·(gbest − x)`. **Dijkstra** gives the shortest-distance route on the same graph.
+**Exhaustive search** enumerates every loop-free route and gives the true optimum of F, so PSO can be checked.
+
+**Fitness (default, from the report):** F = D − 0.4·B, with D = total route distance (m) and
+**B = average battery % of all transmitting drones on the route = source + relays** (not the Base Station).
+This is the team's definition (same as the July code) and B is never undefined: a direct route uses the source's own
+battery. PSO beats Dijkstra only when a slightly longer route passes through drones with more battery
+(e.g. Drone_5: Dijkstra's D5 → D6 → BS is 0.1 m shorter, but Drone_6 has 70 % battery, so D5 → D2 → BS has lower F).
+*(An earlier Phase 2 run used B = relays only, with B = 0 for direct routes. That rewarded adding relays and was
+replaced by this definition; its numbers are not used anywhere.)*
+
+| Column | Unit | Label | Meaning |
+|---|---|---|---|
+| `source`, `tier` | — | — | Source drone and its tier |
+| `feasible` | bool | MEASURED | A route to the BS exists within comm range and PSO found it |
+| `route` | — | — | PSO route, source → relays → Base_Station |
+| `relays_MEASURED` | count | MEASURED | Intermediate drones on the PSO route |
+| `distance_m_MODELED` | m | MODELED | D of the PSO route (from assumed positions) |
+| `transmitter_battery_avg_pct_MODELED` | % | MODELED | B of the PSO route: mean assumed battery of source + relays |
+| `fitness_pso_MODELED` | m | MODELED | F of the PSO route |
+| `fitness_dijkstra_MODELED` | m | MODELED | F of the Dijkstra (shortest-distance) route |
+| `fitness_optimal_MODELED` | m | MODELED | True minimum of F over all loop-free routes (exhaustive search) |
+| `pso_vs_dijkstra` | — | MEASURED | `better` / `equal` (within 1e-6) / `worse` |
+| `pso_is_optimal` | bool | MEASURED | PSO's F equals the exhaustive optimum |
+| `iterations_to_converge_MEASURED` | iterations | MEASURED | First iteration at which PSO's final global best was reached (0 = already in the random initial swarm) |
+| `iterations_run_MEASURED` | iterations | MEASURED | Iterations actually run (early stop after `patience` iterations without improvement) |
+| `time_s_MEASURED` | s | MEASURED | Wall-clock PSO time (`perf_counter`), this laptop |
+| `dijkstra_route`, `dijkstra_relays_MEASURED`, `dijkstra_distance_m_MODELED`, `dijkstra_time_s_MEASURED` | | | Same, for Dijkstra |
+| `exhaustive_routes_enumerated_MEASURED` | count | MEASURED | Number of loop-free routes from this source to the BS |
+| `exhaustive_time_s_MEASURED` | s | MEASURED | Time of the exhaustive search |
+| `pso_optimal_rate_over_seeds_MEASURED` | 0–1 | MEASURED | Fraction of `robustness_seeds` (10) independent PSO runs that reached the optimum |
+| `pso_beats_or_equals_dijkstra_rate_over_seeds_MEASURED` | 0–1 | MEASURED | Fraction of those runs with F ≤ Dijkstra's F |
+
+Figures: `outputs/figures/routing_pso_convergence.png` (global-best F and the swarm's mean personal-best F per
+iteration, with Dijkstra's F as a dashed line, for the 5 sources farthest from the BS) and
+`outputs/figures/routing_route_<source>.png` (all comm-range links in light grey, the **exact returned route**
+highlighted, tier = marker shape, battery % next to each drone).
+
 ## 3. Legacy file: `outputs/logs/mission_log_july.csv`
 
 The July 2026 runs (7 rows, kept unchanged because the report cites the
@@ -146,9 +192,15 @@ random linear layers). They are **not** ViT activations. Real ViT-B/16 smashed d
 | Battery capacity (computed) | Weak 39,960 J; Medium 69,300 J; Strong 273,600 J | MODELED | `mAh / 1000 × 3600 × V` in `hasl/config.py::battery_capacity_j` |
 | `radio.e_elec_j_per_bit` | 50 nJ/bit | assumed parameter (MODELED) | Heinzelman et al., 2000 (first-order radio model) |
 | `radio.eps_amp_j_per_bit_m2` | 100 pJ/bit/m² | assumed parameter (MODELED) | Heinzelman et al., 2000 |
-| `radio.comm_range_m` | 200 m | assumed parameter (MODELED) | Team choice (used from Phase 2) |
+| `radio.comm_range_m` | 200 m | assumed parameter (MODELED) | Smallest of {120, 150, 175, 200, 250} m that connects all 15 seeded drones to the BS; ≈1.7× the random-graph connectivity threshold (~120 m); typical small-drone Wi-Fi range. See section 2c |
+| `radio.bitrate_bps` | 6 Mbit/s | assumed parameter (MODELED) | Only used by the optional "extended" routing fitness |
+| `routing.battery_weight` | 0.4 | design setting | The 0.4 in the report's fitness F = D − 0.4·B |
+| `routing.pso.*` | 30 particles, ≤100 iterations, patience 30, w = 0.7298, c1 = c2 = 1.49618, v_max = 0.3, seed 42 | design setting | w, c1, c2 = Clerc & Kennedy (2002) constriction-equivalent values |
+| `routing.extended.w_*` | 100, 100, 0.4, 1 | assumed weights | Optional extended fitness only; **not** used for any reported result |
 | `swarm.initial_battery_pct` | 65–100 % | assumed parameter (MODELED) | Kept from the July backend |
 | `swarm.area_m`, `base_station_pos` | 500 × 500 m, (250, 250) | assumed parameter (MODELED) | Kept from the July backend |
+| `swarm.placement` | re-draw until connected, ≤ 10,000 re-draws | design setting (**Phase 5**) | Team decision: every swarm size N = 3…15 uses the same 500 × 500 m area and 200 m range; positions come from a fixed seed and are re-drawn until every drone can reach the Base Station; the number of re-draws will be logged. (Without this, the seeded positions connect only 1/3 drones at N = 3 and 5/6 at N = 6.) |
+| `swarm.routing_stress_sizes` | 50, 100 | design setting (optional, Phase 5) | Routing stress test, PSO vs Dijkstra on F and time (exhaustive search no longer feasible) |
 | `tiers.*.vit_blocks` | Weak 2, Medium 4, Strong 6 | design setting | Number of real ViT blocks run on the drone (the cut point). **This is the main heterogeneity.** |
 | `tiers.*.torch_threads` | Weak 1, Medium 2, Strong 4 | **emulated hardware** | Limits CPU threads to mimic slower drone processors. Secondary to `vit_blocks`. Used from Phase 3 |
 | `scheduler.low_battery_pct` | 20 % | design setting | Shruti's rule: below 20 %, run the next lower tier's block count |

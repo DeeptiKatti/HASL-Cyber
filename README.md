@@ -51,10 +51,10 @@ python -m experiments.run_mission   # one end-to-end mission
 |---|---|---|
 | 0 | Bug fixes, package layout, config, tests | done |
 | 1 | JPEG internals (DCT, quantisation, Huffman, bitstream), measured: `python -m experiments.run_compression` | done |
-| 2 | Real PSO routing | planned |
+| 2 | Real PSO routing (random-key PSO vs Dijkstra vs exhaustive optimum): `python -m experiments.run_routing` | done |
 | 3 | Real multi-hop swarm network (TCP/UDP, real ViT split per tier, energy) | planned |
 | 4 | Async split learning with staleness-weighted updates vs sync | planned |
 | 5 | Scaling experiments N = 3, 6, 9, 12, 15 | planned |
 
 Known Phase 0 limitations: the network backend still uses the July toy model (its prediction is meaningless),
-relays don't forward yet, and routing is still 5 random candidates.
+relays don't forward yet.

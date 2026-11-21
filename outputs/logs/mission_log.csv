@@ -1,2 +1,3 @@
 timestamp,source_drone,tier,route_path,num_relays_MEASURED,total_distance_m_MODELED,socket_transfer_s_MEASURED,link_delay_s_MODELED,client_compute_s_MEASURED,payload_bytes_MEASURED,jpeg_bytes_MEASURED,start_battery_pct_MODELED,staleness_tau_MEASURED,alpha_MODELED,toy_prediction_class_MEANINGLESS
 2026-11-21 12:52:06,Drone_1,Weak,Drone_1->Drone_2->Drone_13->Base_Station,2,529.25,0.012001,0.067925,0.002664,402113,202807,72.0,0,1.0000,3
+2026-11-21 13:42:01,Drone_1,Weak,Drone_1->Drone_8->Base_Station,1,278.78,0.002095,0.037878,0.001434,402102,202807,72.0,0,1.0000,3

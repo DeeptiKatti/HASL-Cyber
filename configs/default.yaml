@@ -62,6 +62,14 @@ swarm:
   base_station_pos: [250, 250]
   initial_battery_pct: [65, 100]   # uniform random start range, % (assumed parameter (MODELED))
   tier_pattern: [Weak, Medium, Strong]   # Drone_i gets tier_pattern[(i-1) % 3]
+  # Placement for the scaling experiments (team decision after Phase 2; IMPLEMENTED IN PHASE 5):
+  # same 500x500 m area and same comm_range_m for every swarm size N; positions drawn with a fixed
+  # seed and RE-DRAWN until every drone can reach the Base Station; the number of re-draws is logged.
+  placement:
+    redraw_until_connected: true
+    max_redraws: 10000
+  scaling_sizes: [3, 6, 9, 12, 15]
+  routing_stress_sizes: [50, 100]   # optional Phase 5 extra: PSO vs Dijkstra (no exhaustive search)
 
 # Heterogeneous drone tiers.
 #   vit_blocks : number of ViT encoder blocks run ON THE DRONE (the cut point). The Base Station runs the rest.
@@ -100,7 +108,36 @@ scheduler:
 radio:
   e_elec_j_per_bit: 50.0e-9
   eps_amp_j_per_bit_m2: 100.0e-12
-  comm_range_m: 200.0     # assumed parameter (MODELED): max single-hop distance (used from Phase 2)
+  # comm_range_m: assumed parameter (MODELED). Two nodes are neighbours only within this distance.
+  # 200 m = smallest of {120,150,175,200,250} m that connects all 15 seeded drones to the Base Station,
+  # while still forcing multi-hop (9 of 15 drones are > 200 m from the BS). It is ~1.7x the
+  # connectivity threshold sqrt(A*ln(n)/(pi*n)) ~ 120 m for n=15 random nodes in A = 500x500 m,
+  # and within typical small-drone Wi-Fi / telemetry link ranges.
+  comm_range_m: 200.0
+  bitrate_bps: 6.0e+6     # (YAML needs the "+" or it reads a string) assumed parameter (MODELED): link bitrate, used only by the "extended" fitness
+
+routing:                  # Phase 2 (hasl/swarm/routing.py)
+  fitness: report         # "report": F = D - battery_weight * B   |  "extended" (optional, see below)
+  battery_weight: 0.4     # the 0.4 in our report's equation
+  pso:
+    particles: 30
+    iterations: 100       # maximum iterations
+    patience: 30          # stop early if gbest has not improved for this many iterations
+    w: 0.7298             # inertia      } Clerc & Kennedy (2002) constriction-equivalent values
+    c1: 1.49618           # cognitive    } (widely used PSO defaults)
+    c2: 1.49618           # social       }
+    v_max: 0.3            # velocity clamp (keys live in [0, 1])
+    invalid_penalty: 10000.0   # added to F when a decoded route gets stuck
+    max_hops: null        # null = no limit beyond "no node visited twice"
+    seed: 42
+  extended:               # optional fitness: w_delay*delay_s + w_energy*energy_J - w_battery*B + w_hop*hops
+    payload_bytes: 605184 # real ViT-B/16 smashed data [1,197,768] float32 (measured in Phase 0)
+    w_delay: 100.0        # assumed weights (unit-balancing, not derived) - only used if fitness: extended
+    w_energy: 100.0
+    w_battery: 0.4
+    w_hop: 1.0
+  example_sources: null   # 5 sources for route figures; null = the 5 drones farthest from the Base Station
+  robustness_seeds: 10    # experiments/run_routing.py also re-runs PSO with seeds 0..N-1 per source
 
 async:
   staleness_gamma: 1.0    # alpha = 1 / (1 + tau)^gamma
