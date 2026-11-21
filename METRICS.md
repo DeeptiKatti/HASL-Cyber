@@ -297,6 +297,58 @@ limits the three tiers' drone compute is about equal (fewer blocks but fewer thr
 heterogeneity (it moves work to the Base Station). The air delay is **not** slept during training; it only enters the
 MODELED timeline. The one exception is the straggler scenario above, where only the straggler drone sleeps it (labelled).
 
+## 2e. Phase 5: scaling, baselines, routing stress (`experiments/run_phase5.py`, `experiments/phase5_analysis.py`)
+
+**Missions.** Every mission is a real Phase 3 mission (`experiments.run_mission.execute_mission`): Base Station
+process with the real ViT, one Node with its own TCP + UDP sockets per drone, real store-and-forward relaying,
+MODELED loss / air delay / energy. **Every drone is a source and sends ONE image** (the first N 1024×1024 val images);
+batteries start fresh in every mission. **Placement** (`swarm.placement`): same 500 × 500 m area and 200 m range for
+every N; positions and start batteries are drawn from one random stream seeded with the mission seed and **re-drawn
+until every drone can reach the Base Station**; `n_redraws` is logged (0 = first draw connected; that first draw is
+identical to `build_swarm(N, seed)`). Caveat: for small N, keeping only connected layouts favours drones near the BS.
+**Seeds** 42–46 (the pilot gate chose 5 seeds: predicted 37 min ≤ 100 min). The seed sets placement, start batteries
+and the loss channel (`channel.seed`, passed to the Base Station process too); the PSO seed stays 42.
+
+**Change to the measured delay (Phase 5 decision, also applies to new Phase 3 rows).** `e2e_wallclock_s_MEASURED` now
+starts when the drone's **own** compute starts. The time a drone waits for the shared laptop CPU while other drones
+run their ViT (an artefact: real drones have their own CPUs) is logged separately as `cpu_wait_s_MEASURED`. Queueing
+at the single Base Station stays in the measured delay (that wait is real). Old `mission_log.csv` rows (Phase 3,
+5 sources) were measured from before that wait. `server_compute_s_MEASURED` now also includes decoding the payload
+(tensor bytes → tensor; JPEG decode for the JPEG baseline).
+
+**Clock resolution.** Network timestamps use `time.time()`, which steps in about **1 ms** on this Windows laptop
+(52 distinct values in a tight loop of 200,000 calls). Loopback transfers between neighbouring nodes take only
+~5–10 ms, so a single `loopback_transfer_s_MEASURED` is good to about ±1 ms, and one transfer read 0 s (its row
+throughput is left blank). The mission-level `throughput_measured_KBps` is therefore computed as **total bytes ÷
+total loopback time** over all delivered messages of the mission, which is robust to these steps. End-to-end delays
+(hundreds of ms to seconds) are not affected in any meaningful way.
+
+| File | Row | Columns |
+|---|---|---|
+| `outputs/logs/phase5_missions.csv` | one source message | `experiment` (pilot / scaling / baseline), `variant`, `seed`, `n_redraws` + all `mission_log.csv` columns (section 1) + `payload_kind` (smashed / image_raw / image_jpeg), `route_mode` (pso / direct), `payload_bytes_MEASURED` (bytes of what was sent, any kind), `cpu_wait_s_MEASURED` |
+| `outputs/logs/phase5_hops.csv` | one node per message | meta + `hop_log.csv` columns |
+| `outputs/logs/phase5_nodes.csv` | one drone per mission | `role` (source only / source+relay; every drone is a source), `times_relayed_MEASURED`, `bytes_tx/rx_MEASURED` (data + ACK + control, incl. relaying), `energy_compute/tx/rx/total_J_MODELED`, `battery_start/end/drop_pct_MODELED`, `dist_to_bs_m_MODELED` |
+| `outputs/logs/phase5_scaling_summary.csv` | (N, transport) | for each metric `<metric>_mean`, `<metric>_std`: first averaged over the messages / drones of one mission, then mean and sample std (ddof = 1) over the seeds. Metrics: `payload_KB`, `n_packets`, `packets_sent` (source's first transmission per message), `packets_received` (kept at the BS), `pdr`, `retransmissions`, `relays_per_route` (+ `relays_min/max`), `delay_measured_s`, `delay_modeled_s`, `cpu_wait_s`, `throughput_measured_KBps` (payload / loopback transfer time), `throughput_modeled_KBps` (payload / modeled air delay), `incomplete_tensors` (sha256 mismatch per mission), `top1_agreement`, `energy_per_drone_J`, `energy_source_only_J`, `energy_relay_J`, `battery_drop_pct` (+ source-only / relay), `min_battery_end_pct` (set mostly by the lowest START battery, because one image costs only ~0.03 % pts), `max_energy_drone_J` / `max_battery_drop_pct` (the most-loaded drone of the mission = relay hotspot), `data_tx_per_drone_KB`; `n_redraws` per seed |
+| `outputs/logs/phase5_baselines_summary.csv` | variant at N = 15, TCP | same metrics. Variants: `pso_float32` (HEAR-ViT; = the N = 15 TCP scaling missions), `direct`, `float16`, `int8`, `raw224`, `jpeg224` |
+| `outputs/logs/routing_stress.csv` / `routing_stress_summary.csv` | one source route / one N | PSO vs Dijkstra on the same graph and batteries: `fitness_*_MODELED` (F = D − 0.4·B), `*_time_s_MEASURED`, relays, distance, `pso_vs_dijkstra` (better / equal / worse); N = 50, 100, 10 farthest sources × 5 seeds |
+
+**Baselines (N = 15, TCP, same seeds and placements as HEAR-ViT):**
+* `direct`: each drone sends its smashed float32 data **straight to the Base Station in one hop, comm range
+  ignored**. The loss model caps d/R at 1, so links beyond 200 m get 10 % loss; **this FAVOURS the direct baseline
+  (a real link beyond 200 m would fail), so any multi-hop advantage shown is conservative.** Energy uses the full
+  first-order model with d² (up to the 354 m corner distance).
+* `float16` / `int8`: same route and model; smashed data sent as float16 (302,592 B) or as symmetric per-tensor int8
+  (`q = round(x / s)`, `s = max|x| / 127`, scale in the header; 151,296 B); the Base Station de-quantises.
+* `raw224` / `jpeg224`: the drone runs **no ViT**; it sends the 224×224 RGB model input (150,528 B) or its OpenCV
+  JPEG (quality 50; encode time MEASURED as drone compute); the Base Station decodes and runs the **full** ViT.
+* `top1_agreement` compares the Base Station's output with the full ViT on the uncompressed input (pretrained
+  ImageNet head): a fidelity check of what was transmitted, not an accuracy.
+
+**Report figures (300 dpi):** `fig_4_2_7_pdr_tcp_vs_udp`, `fig_4_2_8_battery_start_end` (N = 15, TCP, seed 42),
+`fig_4_2_9_delay_vs_nodes`, `fig_4_2_10_throughput_vs_nodes`, `fig_4_2_11_energy_vs_nodes`, `fig_5_1_summary`,
+`fig_baselines`, `fig_routing_stress` (error bars = ±1 sample std over seeds). `outputs/RESULTS_FOR_REPORT.md` maps
+every report placeholder to a value and its CSV / column.
+
 ## 3. Legacy file: `outputs/logs/mission_log_july.csv`
 
 The July 2026 runs (7 rows, kept unchanged because the report cites the
@@ -364,7 +416,7 @@ random linear layers). They are **not** ViT activations. Real ViT-B/16 smashed d
 | `radio.bitrate_bps` | 6 Mbit/s | assumed parameter (MODELED) | Air delay in Phase 3 (`air_delay_s_MODELED`) and the optional "extended" routing fitness |
 | `channel.loss_p0`, `loss_p_edge` | 1 %, 10 % | assumed parameter (MODELED) | Per-hop packet loss p(d) = p0 + (p_edge − p0)·(d/R)², seed `channel.seed` = 42 |
 | `network.packet_size_bytes` | 1500 B (incl. 14 B header → 1486 data bytes) | design setting | Standard Ethernet MTU (team / guide choice) |
-| `network.smashed_dtype` | float32 | design setting | float16 available as an option (Phase 5) |
+| `network.smashed_dtype` | float32 | design setting | float16 and int8 (per-tensor scale) compared as Phase 5 baselines |
 | `routing.battery_weight` | 0.4 | design setting | The 0.4 in the report's fitness F = D − 0.4·B |
 | `routing.pso.*` | 30 particles, ≤100 iterations, patience 30, w = 0.7298, c1 = c2 = 1.49618, v_max = 0.3, seed 42 | design setting | w, c1, c2 = Clerc & Kennedy (2002) constriction-equivalent values |
 | `routing.extended.w_*` | 100, 100, 0.4, 1 | assumed weights | Optional extended fitness only; **not** used for any reported result |

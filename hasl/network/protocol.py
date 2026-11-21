@@ -28,7 +28,9 @@ PACKET_HEADER = struct.Struct(">2sIII")
 PACKET_MAGIC = b"HP"
 PACKET_HEADER_BYTES = PACKET_HEADER.size          # 14
 FRAME_LEN = struct.Struct(">I")
-ALLOWED_DTYPES = {"float32": np.float32, "float16": np.float16}
+ALLOWED_DTYPES = {"float32": np.float32, "float16": np.float16,
+                  "int8": np.int8,          # Phase 5: int8-quantised smashed data (+ q_scale in header)
+                  "uint8": np.uint8}        # Phase 5 baselines: raw image / JPEG bytes
 
 
 class ProtocolError(ValueError):
