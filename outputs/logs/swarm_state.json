@@ -1,0 +1,244 @@
+{
+ "drones": {
+  "Drone_1": {
+   "tier": "Weak",
+   "pos": [
+    12,
+    379
+   ],
+   "capacity_j": 39960.0,
+   "start_battery_pct": 72.0,
+   "energy_used_j": 4.600530240076396,
+   "battery_pct": 71.98848716156138,
+   "energy_breakdown_j": {
+    "compute": 0.39701040007639676,
+    "tx": 4.200991039999999,
+    "rx": 0.0025288
+   }
+  },
+  "Drone_2": {
+   "tier": "Medium",
+   "pos": [
+    125,
+    114
+   ],
+   "capacity_j": 69300.0,
+   "start_battery_pct": 82.0,
+   "energy_used_j": 33.35830627920001,
+   "battery_pct": 81.95186391590303,
+   "energy_breakdown_j": {
+    "compute": 0.0,
+    "tx": 32.864198279200004,
+    "rx": 0.494108
+   }
+  },
+  "Drone_3": {
+   "tier": "Strong",
+   "pos": [
+    377,
+    52
+   ],
+   "capacity_j": 273600.0,
+   "start_battery_pct": 73.0,
+   "energy_used_j": 0.0,
+   "battery_pct": 73.0,
+   "energy_breakdown_j": {
+    "compute": 0.0,
+    "tx": 0.0,
+    "rx": 0.0
+   }
+  },
+  "Drone_4": {
+   "tier": "Weak",
+   "pos": [
+    44,
+    302
+   ],
+   "capacity_j": 39960.0,
+   "start_battery_pct": 99.0,
+   "energy_used_j": 0.0,
+   "battery_pct": 99.0,
+   "energy_breakdown_j": {
+    "compute": 0.0,
+    "tx": 0.0,
+    "rx": 0.0
+   }
+  },
+  "Drone_5": {
+   "tier": "Medium",
+   "pos": [
+    16,
+    15
+   ],
+   "capacity_j": 69300.0,
+   "start_battery_pct": 92.0,
+   "energy_used_j": 11.477373187681453,
+   "battery_pct": 91.9834381339283,
+   "energy_breakdown_j": {
+    "compute": 0.6265892500814516,
+    "tx": 10.848257937600001,
+    "rx": 0.0025259999999999996
+   }
+  },
+  "Drone_6": {
+   "tier": "Strong",
+   "pos": [
+    111,
+    119
+   ],
+   "capacity_j": 273600.0,
+   "start_battery_pct": 70.0,
+   "energy_used_j": 0.0,
+   "battery_pct": 70.0,
+   "energy_breakdown_j": {
+    "compute": 0.0,
+    "tx": 0.0,
+    "rx": 0.0
+   }
+  },
+  "Drone_7": {
+   "tier": "Weak",
+   "pos": [
+    308,
+    13
+   ],
+   "capacity_j": 39960.0,
+   "start_battery_pct": 97.0,
+   "energy_used_j": 8.885808239951164,
+   "battery_pct": 96.97776324264275,
+   "energy_breakdown_j": {
+    "compute": 0.4764031999511644,
+    "tx": 8.40687264,
+    "rx": 0.0025323999999999998
+   }
+  },
+  "Drone_8": {
+   "tier": "Medium",
+   "pos": [
+    101,
+    366
+   ],
+   "capacity_j": 69300.0,
+   "start_battery_pct": 100.0,
+   "energy_used_j": 17.539415375999997,
+   "battery_pct": 99.97469059830303,
+   "energy_breakdown_j": {
+    "compute": 0.0,
+    "tx": 17.292358575999998,
+    "rx": 0.2470568
+   }
+  },
+  "Drone_9": {
+   "tier": "Strong",
+   "pos": [
+    214,
+    112
+   ],
+   "capacity_j": 273600.0,
+   "start_battery_pct": 99.0,
+   "energy_used_j": 0.0,
+   "battery_pct": 99.0,
+   "energy_breakdown_j": {
+    "compute": 0.0,
+    "tx": 0.0,
+    "rx": 0.0
+   }
+  },
+  "Drone_10": {
+   "tier": "Weak",
+   "pos": [
+    301,
+    142
+   ],
+   "capacity_j": 39960.0,
+   "start_battery_pct": 93.0,
+   "energy_used_j": 7.165240152,
+   "battery_pct": 92.9820689685886,
+   "energy_breakdown_j": {
+    "compute": 0.0,
+    "tx": 6.918179752,
+    "rx": 0.24706039999999999
+   }
+  },
+  "Drone_11": {
+   "tier": "Medium",
+   "pos": [
+    388,
+    412
+   ],
+   "capacity_j": 69300.0,
+   "start_battery_pct": 65.0,
+   "energy_used_j": 19.281626331199995,
+   "battery_pct": 64.97217658538067,
+   "energy_breakdown_j": {
+    "compute": 0.0,
+    "tx": 19.034545131199998,
+    "rx": 0.24708119999999997
+   }
+  },
+  "Drone_12": {
+   "tier": "Strong",
+   "pos": [
+    357,
+    216
+   ],
+   "capacity_j": 273600.0,
+   "start_battery_pct": 75.0,
+   "energy_used_j": 6.003341464800001,
+   "battery_pct": 74.99780579624826,
+   "energy_breakdown_j": {
+    "compute": 0.0,
+    "tx": 5.7628602648000005,
+    "rx": 0.24048119999999998
+   }
+  },
+  "Drone_13": {
+   "tier": "Weak",
+   "pos": [
+    142,
+    79
+   ],
+   "capacity_j": 39960.0,
+   "start_battery_pct": 86.0,
+   "energy_used_j": 0.0,
+   "battery_pct": 86.0,
+   "energy_breakdown_j": {
+    "compute": 0.0,
+    "tx": 0.0,
+    "rx": 0.0
+   }
+  },
+  "Drone_14": {
+   "tier": "Medium",
+   "pos": [
+    490,
+    390
+   ],
+   "capacity_j": 69300.0,
+   "start_battery_pct": 78.0,
+   "energy_used_j": 6.457268090182127,
+   "battery_pct": 77.99068215282801,
+   "energy_breakdown_j": {
+    "compute": 0.8850838501821272,
+    "tx": 5.569643039999999,
+    "rx": 0.0025412
+   }
+  },
+  "Drone_15": {
+   "tier": "Strong",
+   "pos": [
+    52,
+    47
+   ],
+   "capacity_j": 273600.0,
+   "start_battery_pct": 86.0,
+   "energy_used_j": 6.420941116591215,
+   "battery_pct": 85.99765316479657,
+   "energy_breakdown_j": {
+    "compute": 1.372319999791216,
+    "tx": 5.046096316799999,
+    "rx": 0.0025248
+   }
+  }
+ }
+}

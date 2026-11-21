@@ -1,134 +1,348 @@
 """
-experiments/run_mission.py   (replaces main_pipeline.py; original in legacy/)
+experiments/run_mission.py   (Phase 3: real multi-hop network with the real ViT split)
 
-One end-to-end mission:
-  1. stitch 4 overlapping DOTA tiles into one map            (hasl.imaging.stitching)
-  2. JPEG-compress the map                                    (hasl.imaging.compression)
-  3. start the Base Station in a separate process             (hasl.network.backend, rank 0)
-  4. start one drone client in a separate process             (hasl.network.backend, rank 1)
-  5. wait for both to finish, with timeouts                   -> no hang
+What happens:
+  1. Start the Base Station PROCESS (hasl.network.base_station): its own sockets + ServerViT.
+  2. In this process ("the swarm") start one Node per drone, each with its OWN TCP + UDP socket.
+  3. K source drones run AT THE SAME TIME (one thread each):
+       battery-aware scheduler -> cut (Weak 2 / Medium 4 / Strong 6 blocks, one tier lower if < 20 %)
+       ClientViT(cut) on a real DOTA image            (compute MEASURED; shared model; per-tier
+                                                       torch threads = emulated hardware)
+       PSO route on the current batteries              (hasl.swarm.routing)
+       send the smashed data hop by hop                (relays really receive + forward)
+       wait for the ACK coming back along the reverse route
+  4. Write outputs/logs/mission_log.csv (one row per source) and outputs/logs/hop_log.csv
+     (one row per node per message); save outputs/logs/swarm_state.json (batteries persist).
 
-Fixes vs main_pipeline.py:
-  * compress_image() returned None, so the old pipeline always stopped at step 2
-  * server_process.wait() waited forever (the server loop never ended);
-    the server now exits after 1 client, and every wait has a timeout
-  * fixed time.sleep(3) replaced by waiting for the server's READY line
-  * dataset paths and settings come from configs/default.yaml
-
-Run from the HASL folder:
-    hasl-env\\Scripts\\python -m experiments.run_mission
+Run:
+    python -m experiments.run_mission                         # config defaults (15 drones, 5 sources, TCP)
+    python -m experiments.run_mission --transport udp
+    python -m experiments.run_mission --dtype float16 --packet-size 1024
 """
 
+import argparse
+import base64
+import csv
+import math
 import os
 import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
+
+import cv2
+import numpy as np
+import torch
+from PIL import Image
 
 from hasl.config import PROJECT_ROOT, ensure_output_dirs, load_config
-from hasl.imaging.compression import compress_image
-from hasl.imaging.stitching import stitch_images
-from hasl.network.backend import READY_MARKER
+from hasl.data.preprocess import load_and_preprocess
+from hasl.models.split_vit import ClientViT
+from hasl.models.vit import load_vit
+from hasl.network import protocol as P
+from hasl.network.base_station import READY, known_nodes
+from hasl.network.channel import air_delay_s, loss_probability
+from hasl.network.node import BS, Node
+from hasl.swarm.energy import compute_energy_j
+from hasl.swarm.routing import pso_route
+from hasl.swarm.scheduler import BatteryAwareScheduler
+from hasl.swarm.state import SwarmState
+
+MISSION_COLUMNS = [
+    "run_id", "timestamp", "n_drones", "transport", "packet_size_B", "smashed_dtype",
+    "source", "tier", "vit_blocks", "route", "num_relays_MEASURED",
+    "hop_distances_m_MODELED", "total_distance_m_MODELED", "hop_loss_prob_MODELED",
+    "image_id", "jpeg_bytes_MEASURED", "input224_jpeg_bytes_MEASURED", "smashed_bytes_MEASURED",
+    "header_bytes_MEASURED", "n_packets",
+    "packets_sent_source_MEASURED", "packets_received_bs_MEASURED", "packets_dropped_modeled_MEASURED",
+    "packets_lost_real_MEASURED", "retransmissions_MEASURED", "packet_delivery_ratio_MEASURED",
+    "client_compute_s_MEASURED", "server_compute_s_MEASURED", "loopback_transfer_s_MEASURED",
+    "per_hop_loopback_s_MEASURED", "air_delay_s_MODELED", "e2e_delay_s_MODELED", "e2e_wallclock_s_MEASURED",
+    "throughput_loopback_bps_MEASURED", "throughput_air_bps_MODELED",
+    "energy_compute_source_J_MODELED", "energy_tx_source_J_MODELED", "energy_rx_source_J_MODELED",
+    "energy_relays_J_MODELED", "energy_total_J_MODELED",
+    "battery_start_pct_source_MODELED", "battery_end_pct_source_MODELED", "relay_battery_start_end_pct_MODELED",
+    "tensor_sha256_ok_MEASURED", "missing_packets_at_bs_MEASURED",
+    "logits_max_abs_diff_vs_full_MEASURED", "top1_matches_full_MEASURED", "error",
+]
+
+HOP_COLUMNS = [
+    "run_id", "transport", "source", "msg_id", "node", "role", "hop_index",
+    "packets_rx_MEASURED", "packets_dropped_modeled_MEASURED", "packets_kept_MEASURED", "packets_lost_real_MEASURED",
+    "packets_tx_MEASURED", "retransmissions_MEASURED", "nack_rounds_MEASURED",
+    "bytes_rx_MEASURED", "bytes_tx_MEASURED", "ctrl_bytes_rx_MEASURED", "ctrl_bytes_tx_MEASURED",
+    "ack_bytes_rx_MEASURED", "ack_bytes_tx_MEASURED",
+    "t_rx_first_MEASURED", "t_rx_last_MEASURED", "t_rx_done_MEASURED", "t_tx_start_MEASURED", "t_tx_done_MEASURED",
+    "dist_prev_m_MODELED", "dist_next_m_MODELED",
+    "energy_compute_J_MODELED", "energy_tx_J_MODELED", "energy_rx_J_MODELED",
+    "battery_start_pct_MODELED", "battery_end_pct_MODELED",
+]
 
 
-def _start(args, prefix, ready_event=None):
-    """Start `python -m hasl.network.backend <args>` and echo its output with a prefix."""
+# ============================================================================ helpers
+def pick_images(cfg, k):
+    if cfg["mission"]["images"]:
+        names = cfg["mission"]["images"][:k]
+    else:
+        names = []
+        for n in sorted(os.listdir(cfg["paths"]["val_images"])):
+            if n.lower().endswith(".png") and Image.open(os.path.join(cfg["paths"]["val_images"], n)).size == (1024, 1024):
+                names.append(n)
+            if len(names) == k:
+                break
+    return [os.path.join(cfg["paths"]["val_images"], n) for n in names]
+
+
+def jpeg_sizes(path, quality):
+    """MEASURED: OpenCV JPEG size of the full tile and of the 224x224 model input (q = quality)."""
+    img = cv2.imread(path)
+    ok1, full = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    ok2, small = cv2.imencode(".jpg", cv2.resize(img, (224, 224), interpolation=cv2.INTER_AREA),
+                              [cv2.IMWRITE_JPEG_QUALITY, quality])
+    return len(full), len(small)
+
+
+def start_base_station(cfg, n_drones, expect, transport, packet_size):
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
     proc = subprocess.Popen(
-        [sys.executable, "-m", "hasl.network.backend", *args],
-        cwd=PROJECT_ROOT, env=env,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, encoding="utf-8", errors="replace",
-    )
+        [sys.executable, "-m", "hasl.network.base_station", "--n-drones", str(n_drones), "--expect", str(expect),
+         "--transport", transport, "--packet-size", str(packet_size),
+         "--idle-timeout", str(cfg["mission"]["mission_timeout_s"])],
+        cwd=PROJECT_ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace")
+    ready = threading.Event()
 
     def pump():
         for line in proc.stdout:
             line = line.rstrip("\n")
-            if ready_event is not None and line.strip() == READY_MARKER:
-                ready_event.set()
-            print(f"{prefix} {line}", flush=True)
+            if line.strip() == READY:
+                ready.set()
+            print(f"[BS] {line}", flush=True)
 
-    t = threading.Thread(target=pump, daemon=True)
-    t.start()
-    return proc, t
-
-
-def _stop(proc, name, timeout):
-    """Wait up to `timeout` s; kill if still running. Returns the exit code (or None if killed)."""
-    try:
-        return proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        print(f"!! {name} did not finish within {timeout} s - killing it.")
+    threading.Thread(target=pump, daemon=True).start()
+    if not ready.wait(cfg["mission"]["server_start_timeout_s"]):
         proc.kill()
-        proc.wait()
-        return None
+        raise RuntimeError("Base Station did not become ready")
+    return proc
 
 
-def main():
+def fmt(x, nd=6):
+    return "" if x is None else (f"{x:.{nd}f}" if isinstance(x, float) else x)
+
+
+# ============================================================================ mission
+def run(args):
     cfg = load_config()
+    net = cfg["network"]
+    if args.transport:
+        net["transport"] = args.transport
+    if args.dtype:
+        net["smashed_dtype"] = args.dtype
+    if args.packet_size:
+        net["packet_size_bytes"] = args.packet_size
     ensure_output_dirs(cfg)
     m = cfg["mission"]
-    figures = cfg["paths"]["figures"]
+    n_drones = args.drones or m["n_drones"]
+    k = args.sources or m["n_sources"]
+    transport, dtype, psize = net["transport"], net["smashed_dtype"], net["packet_size_bytes"]
+    run_id = datetime.now().strftime("%Y%m%d_%H%M%S") + f"_{transport}"
+    logs = cfg["paths"]["logs"]
+    state_path = os.path.join(logs, "swarm_state.json")
+    resume = args.resume or m["resume_state"]
+    state = SwarmState.load(state_path, cfg) if resume and os.path.exists(state_path) else SwarmState.fresh(n_drones, cfg)
+    bs_pos = tuple(cfg["swarm"]["base_station_pos"])
+    positions, tiers = state.positions(), state.tiers()
+    coords = dict(positions, **{BS: bs_pos})
+    sched = BatteryAwareScheduler(cfg)
 
-    print("=" * 60)
-    print("      HASL DRONE SWARM MISSION (Phase 0)")
-    print("=" * 60)
+    sources = m["sources"] or sorted(positions, key=lambda n: -math.dist(positions[n], bs_pos))[:k]
+    images = pick_images(cfg, len(sources))
 
-    # ---- 1. stitching
-    print("\n[STEP 1] Image Stitching...")
-    tiles = [os.path.join(cfg["paths"]["train_images"], t) for t in m["stitch_tiles"]]
-    missing = [t for t in tiles if not os.path.exists(t)]
-    if missing:
-        print(f"FAILED: tiles not found: {missing}")
-        return 1
-    t0 = time.perf_counter()
-    stitched = stitch_images(tiles, os.path.join(figures, "mission_stitched_map.jpg"))
-    t_stitch = time.perf_counter() - t0
-    if stitched is None:
-        print("FAILED: image stitching failed.")
-        return 1
-    print(f"Stitching time: {t_stitch:.3f} s [MEASURED]")
+    print("=" * 96)
+    print(f" PHASE 3 MISSION {run_id} | {n_drones} drones | {len(sources)} sources | {transport.upper()} | "
+          f"packet {psize} B (14 B header) | {dtype} | state {'resumed' if resume else 'fresh'}")
+    print("=" * 96)
 
-    # ---- 2. compression
-    print("\n[STEP 2] Compressing Image...")
-    t0 = time.perf_counter()
-    comp = compress_image(stitched, os.path.join(figures, "mission_compressed_map.jpg"), quality=m["jpeg_quality"])
-    t_comp = time.perf_counter() - t0
-    if comp is None:
-        print("FAILED: compression failed.")
-        return 1
-    print(f"Quality {comp['quality']} | ratio {comp['compression_ratio']:.2f}x | time {t_comp:.3f} s [MEASURED]")
+    # ---- inputs + reference outputs (verification only, outside all timings)
+    load_vit()
+    inputs, refs, jpegs = {}, {}, {}
+    for src, path in zip(sources, images):
+        inputs[src] = load_and_preprocess(path).unsqueeze(0)
+        with torch.no_grad():
+            refs[src] = load_vit()(inputs[src])[0].numpy()
+        jpegs[src] = jpeg_sizes(path, m["jpeg_quality"])
+    clients = {}
+    default_threads = torch.get_num_threads()
+    compute_lock = threading.Lock()
 
-    # ---- 3. Base Station
-    print("\n[STEP 3] Starting Base Station...")
-    ready = threading.Event()
-    server, server_pump = _start(
-        ["0", "Base_Station", "--max-clients", "1", "--idle-timeout", str(m["client_timeout_s"])],
-        "[BS]   ", ready)
-    if not ready.wait(m["server_start_timeout_s"]):
-        print(f"FAILED: Base Station not ready after {m['server_start_timeout_s']} s.")
-        _stop(server, "Base Station", 5)
-        return 1
-    print("Base Station is listening.")
+    # ---- Base Station process, then the drone nodes
+    bs_proc = start_base_station(cfg, n_drones, len(sources), transport, psize)
+    nodes = {}
+    try:
+        for name in positions:
+            nodes[name] = Node(name, cfg, known_nodes(n_drones), energy=state.consume,
+                               log=lambda s: print(s, flush=True)).start()
 
-    # ---- 4. Drone
-    print(f"\n[STEP 4] Starting drone client {m['source_drone']}...")
-    client, client_pump = _start(["1", m["source_drone"], "--image", comp["path"]], "[DRONE]")
-    client_rc = _stop(client, "Drone client", m["client_timeout_s"])
-    server_rc = _stop(server, "Base Station", 30)
-    client_pump.join(5)
-    server_pump.join(5)
+        results = {}
 
-    print("\n" + "=" * 60)
-    if client_rc == 0 and server_rc == 0:
-        print("   HASL MISSION COMPLETED (drone exit 0, Base Station exit 0)")
-        print(f"   Log: {os.path.join(cfg['paths']['logs'], 'mission_log.csv')}")
-        print("   NOTE: Phase 0 network uses the July toy model -> predicted class is meaningless.")
-        rc = 0
-    else:
-        print(f"   HASL MISSION FAILED (drone exit {client_rc}, Base Station exit {server_rc})")
-        rc = 1
-    print("=" * 60)
+        def run_source(i, src, path):
+            msg_id = i + 1
+            node, tier = nodes[src], tiers[src]
+            rec = node.record(msg_id, "source", 0)
+            res = {"src": src, "msg_id": msg_id, "image": os.path.basename(path), "error": None}
+            try:
+                cut = sched.blocks_for(tier, state.battery_pct(src))
+                res["cut"] = cut
+                t_start = time.time()
+                with compute_lock:                         # emulated hardware: per-tier CPU threads
+                    if cut not in clients:
+                        clients[cut] = ClientViT(cut).eval()
+                    torch.set_num_threads(cfg["tiers"][tier]["torch_threads"])
+                    t0 = time.perf_counter()
+                    with torch.no_grad():
+                        smashed = clients[cut](inputs[src])
+                    res["client_compute_s"] = time.perf_counter() - t0
+                    torch.set_num_threads(default_threads)
+                node.spend(rec, compute_energy_j(cfg["tiers"][tier]["cpu_power_w"], res["client_compute_s"]), "compute")
+
+                route_res = pso_route(src, positions, state.snapshot_pct(), bs_pos, cfg)
+                if not route_res.feasible:
+                    raise RuntimeError("no route to the Base Station")
+                route = route_res.route
+                hops = [math.dist(coords[a], coords[b]) for a, b in zip(route[:-1], route[1:])]
+                payload, dname, shape = P.tensor_to_bytes(smashed.numpy().astype(dtype))
+                header = P.make_header(msg_id, src, route, cut, payload, dname, shape, psize,
+                                       os.path.basename(path), hops)
+                res.update(route=route, hops=hops, header=header, t_start=t_start)
+                node.originate(header, payload)
+                res["ack"] = node.wait_ack(msg_id, m["mission_timeout_s"])
+                res["t_ack"] = time.time()
+            except Exception as e:
+                res["error"] = f"{type(e).__name__}: {e}"
+                print(f"[{src}] FAILED: {res['error']}", flush=True)
+            results[src] = res
+
+        threads = [threading.Thread(target=run_source, args=(i, s, p)) for i, (s, p) in enumerate(zip(sources, images))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        time.sleep(0.2)
+    finally:
+        for n in nodes.values():
+            n.stop()
+        try:
+            bs_rc = bs_proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            bs_proc.kill()
+            bs_rc = None
+    state.save(state_path)
+
+    # ---- build rows
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    mission_rows, hop_rows, summary = [], [], []
+    for src in sources:
+        r = results[src]
+        row = {c: "" for c in MISSION_COLUMNS}
+        row.update(run_id=run_id, timestamp=ts, n_drones=n_drones, transport=transport, packet_size_B=psize,
+                   smashed_dtype=dtype, source=src, tier=tiers[src], image_id=r["image"], error=r["error"] or "")
+        if r["error"] or "ack" not in r:
+            mission_rows.append(row)
+            summary.append({"src": src, "error": r["error"]})
+            continue
+        h, route, hops, bs = r["header"], r["route"], r["hops"], r["ack"]["bs"]
+        recs = [nodes[n].records[r["msg_id"]] for n in route[:-1]] + [bs]
+        senders, receivers = recs[:-1], recs[1:]
+        air = sum(air_delay_s(s["hop_bits_tx"], d, cfg["radio"]["bitrate_bps"]) for s, d in zip(senders, hops))
+        loop_s = bs["t_rx_done"] - recs[0]["t_tx_start"]
+        out = np.frombuffer(base64.b64decode(bs["logits_f32_b64"]), dtype="<f4")
+        e2e_model = r["client_compute_s"] + air + bs["server_compute_s"]
+        relays = recs[1:-1]
+        e_rel = sum(x["energy_tx_j"] + x["energy_rx_j"] + x["energy_compute_j"] for x in relays)
+        src_rec = recs[0]
+        row.update({
+            "vit_blocks": r["cut"], "route": "->".join(route), "num_relays_MEASURED": len(route) - 2,
+            "hop_distances_m_MODELED": ";".join(f"{d:.2f}" for d in hops),
+            "total_distance_m_MODELED": f"{sum(hops):.2f}",
+            "hop_loss_prob_MODELED": ";".join(f"{loss_probability(d, cfg):.4f}" for d in hops),
+            "jpeg_bytes_MEASURED": jpegs[src][0], "input224_jpeg_bytes_MEASURED": jpegs[src][1],
+            "smashed_bytes_MEASURED": h["payload_bytes"],
+            "header_bytes_MEASURED": len(P.encode_frame({"type": "DATA_TCP", "header": h, "hop_index": 1, "count": h["n_packets"]})),
+            "n_packets": h["n_packets"],
+            "packets_sent_source_MEASURED": src_rec["packets_tx"],
+            "packets_received_bs_MEASURED": bs["packets_kept"],
+            "packets_dropped_modeled_MEASURED": sum(x["packets_dropped_modeled"] for x in receivers),
+            "packets_lost_real_MEASURED": sum(x["packets_lost_real"] for x in receivers),
+            "retransmissions_MEASURED": sum(x["retransmissions"] for x in senders),
+            "packet_delivery_ratio_MEASURED": f"{bs['packets_kept'] / h['n_packets']:.4f}",
+            "client_compute_s_MEASURED": fmt(r["client_compute_s"]),
+            "server_compute_s_MEASURED": fmt(bs["server_compute_s"]),
+            "loopback_transfer_s_MEASURED": fmt(loop_s),
+            "per_hop_loopback_s_MEASURED": ";".join(f"{rv['t_rx_done'] - sd['t_tx_start']:.6f}" for sd, rv in zip(senders, receivers)),
+            "air_delay_s_MODELED": fmt(air), "e2e_delay_s_MODELED": fmt(e2e_model),
+            "e2e_wallclock_s_MEASURED": fmt(bs["t_infer_done"] - r["t_start"]),
+            "throughput_loopback_bps_MEASURED": f"{8 * h['payload_bytes'] / loop_s:.0f}",
+            "throughput_air_bps_MODELED": f"{8 * h['payload_bytes'] / air:.0f}",
+            "energy_compute_source_J_MODELED": fmt(src_rec["energy_compute_j"]),
+            "energy_tx_source_J_MODELED": fmt(src_rec["energy_tx_j"]),
+            "energy_rx_source_J_MODELED": fmt(src_rec["energy_rx_j"]),
+            "energy_relays_J_MODELED": fmt(e_rel),
+            "energy_total_J_MODELED": fmt(src_rec["energy_compute_j"] + src_rec["energy_tx_j"] + src_rec["energy_rx_j"] + e_rel),
+            "battery_start_pct_source_MODELED": fmt(src_rec["battery_start_pct"], 4),
+            "battery_end_pct_source_MODELED": fmt(src_rec["battery_end_pct"], 4),
+            "relay_battery_start_end_pct_MODELED": ";".join(
+                f"{n}:{x['battery_start_pct']:.4f}->{x['battery_end_pct']:.4f}" for n, x in zip(route[1:-1], relays)),
+            "tensor_sha256_ok_MEASURED": bs["sha256_ok"], "missing_packets_at_bs_MEASURED": bs["missing_packets"],
+            "logits_max_abs_diff_vs_full_MEASURED": f"{float(np.abs(out - refs[src]).max()):.6g}",
+            "top1_matches_full_MEASURED": int(out.argmax()) == int(refs[src].argmax()),
+        })
+        mission_rows.append(row)
+        for node_name, x in zip(route, recs):
+            hop_rows.append({
+                "run_id": run_id, "transport": transport, "source": src, "msg_id": r["msg_id"], "node": node_name,
+                "role": x["role"], "hop_index": x["hop_index"],
+                "packets_rx_MEASURED": x["packets_rx"], "packets_dropped_modeled_MEASURED": x["packets_dropped_modeled"],
+                "packets_kept_MEASURED": x["packets_kept"], "packets_lost_real_MEASURED": x["packets_lost_real"],
+                "packets_tx_MEASURED": x["packets_tx"], "retransmissions_MEASURED": x["retransmissions"],
+                "nack_rounds_MEASURED": x["nack_rounds"],
+                "bytes_rx_MEASURED": x["bytes_rx"], "bytes_tx_MEASURED": x["bytes_tx"],
+                "ctrl_bytes_rx_MEASURED": x["ctrl_bytes_rx"], "ctrl_bytes_tx_MEASURED": x["ctrl_bytes_tx"],
+                "ack_bytes_rx_MEASURED": x["ack_bytes_rx"], "ack_bytes_tx_MEASURED": x["ack_bytes_tx"],
+                **{f"{t}_MEASURED": fmt(x[t]) for t in ("t_rx_first", "t_rx_last", "t_rx_done", "t_tx_start", "t_tx_done")},
+                "dist_prev_m_MODELED": fmt(x["dist_prev_m"], 2), "dist_next_m_MODELED": fmt(x["dist_next_m"], 2),
+                "energy_compute_J_MODELED": fmt(x["energy_compute_j"]), "energy_tx_J_MODELED": fmt(x["energy_tx_j"]),
+                "energy_rx_J_MODELED": fmt(x["energy_rx_j"]),
+                "battery_start_pct_MODELED": fmt(x["battery_start_pct"], 4),
+                "battery_end_pct_MODELED": fmt(x["battery_end_pct"], 4),
+            })
+        summary.append({"src": src, "row": row, "relays": relays, "route": route})
+
+    for name, cols, rows in (("mission_log.csv", MISSION_COLUMNS, mission_rows), ("hop_log.csv", HOP_COLUMNS, hop_rows)):
+        path = os.path.join(logs, name)
+        new = not os.path.exists(path)
+        with open(path, "a", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=cols)
+            if new:
+                w.writeheader()
+            w.writerows(rows)
+
+    ok = all(not s.get("error") for s in summary) and bs_rc == 0
+    print(f"\nBase Station exit code: {bs_rc} | rows written to {os.path.join(logs, 'mission_log.csv')} "
+          f"and hop_log.csv | state saved to {state_path}")
+    print("MISSION " + ("COMPLETED" if ok else "FAILED"))
+    return (0 if ok else 1), run_id
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--drones", type=int)
+    ap.add_argument("--sources", type=int)
+    ap.add_argument("--transport", choices=["tcp", "udp"])
+    ap.add_argument("--dtype", choices=["float32", "float16"])
+    ap.add_argument("--packet-size", type=int)
+    ap.add_argument("--resume", action="store_true")
+    rc, _ = run(ap.parse_args(argv))
     return rc
 
 

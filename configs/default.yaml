@@ -28,16 +28,20 @@ data:
   num_workers: 0
   num_classes: 16        # DOTA v1.5 classes (multi-label target used from Phase 4)
 
-mission:                 # used by experiments/run_mission.py
+mission:                 # experiments/run_mission.py (Phase 3) and run_compression.py (stitch_tiles)
   stitch_tiles:          # relative to dataset_root/train_images; 1024x1024 tiles with 256 px overlap
     - P0000_0_0.png
     - P0000_0_768.png
     - P0000_768_0.png
     - P0000_768_768.png
-  jpeg_quality: 50
-  source_drone: Drone_1
-  server_start_timeout_s: 30
-  client_timeout_s: 120
+  jpeg_quality: 50       # for the JPEG size comparison columns (OpenCV, q50)
+  n_drones: 15
+  n_sources: 5
+  sources: null          # null = the n_sources drones farthest from the Base Station (multi-hop routes)
+  images: null           # null = first n_sources 1024x1024 images of the DOTA val split (sorted), one per source
+  resume_state: false    # true = continue from outputs/logs/swarm_state.json (batteries carry over)
+  server_start_timeout_s: 120
+  mission_timeout_s: 300
 
 compression:            # used by experiments/run_compression.py (Phase 1)
   qualities: [50]
@@ -46,10 +50,23 @@ compression:            # used by experiments/run_compression.py (Phase 1)
   tile: P0000_0_0.png    # 1024x1024 DOTA tile (train split)
   frame_size: [720, 480] # (width, height): tile centre-cropped to 3:2, then resized (INTER_AREA)
 
-network:
+network:                 # Phase 3 (hasl/network/)
   host: 127.0.0.1
-  port: 29500
+  base_port: 29500       # Base Station = base_port, Drone_i = base_port + i  (TCP and UDP, same number)
   socket_timeout_s: 30
+  transport: tcp         # tcp | udp
+  packet_size_bytes: 1500    # standard Ethernet MTU; INCLUDES the 14-byte packet header -> 1486 data bytes
+  smashed_dtype: float32     # float32 | float16
+  udp_rcvbuf_bytes: 8388608  # 8 MB receive buffer so loopback does not overflow
+  udp_end_wait_s: 2.0        # after UDP_END, wait this long at most for datagrams still in flight
+  max_nack_rounds: 100       # emulated TCP recovery gives up after this many rounds (reported if hit)
+  max_header_bytes: 65536    # protocol safety limits
+  max_payload_bytes: 67108864
+
+channel:                 # assumed parameters (MODELED): per-hop packet loss  p(d) = p0 + (p_edge - p0) * (d / R)^2
+  loss_p0: 0.01          # 1 % at distance 0
+  loss_p_edge: 0.10      # 10 % at the edge of comm range (d = R = radio.comm_range_m)
+  seed: 42               # loss draws are a deterministic function of (seed, message, hop, round, packet)
 
 model:
   name: vit_base_patch16_224

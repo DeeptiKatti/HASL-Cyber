@@ -18,9 +18,11 @@ hasl/
   imaging/               stitching.py, compression.py
   models/                vit.py (timm ViT-B/16, loaded once), split_vit.py (ClientViT(cut), ServerViT(cut))
   swarm/                 drone.py, swarm.py, scheduler.py (battery-aware), routing.py, energy.py
-  network/               backend.py  (Phase 0: toy model, rebuilt in Phase 3)
+  network/               protocol.py (JSON header + raw bytes, packets), channel.py (modeled loss/delay),
+                         node.py (one node = own TCP+UDP sockets, store-and-forward), base_station.py
   viz/                   plots.py    (savefig only)
-experiments/run_mission.py   stitch -> compress -> Base Station + 1 drone over TCP
+experiments/            run_compression.py (Phase 1), run_routing.py (Phase 2),
+                        run_mission.py (Phase 3: 15 drones, 5 sources, real multi-hop TCP/UDP)
 tests/                   pytest smoke tests
 notebooks/               01-04 exploration notebooks (import from `hasl`)
 legacy/                  old code, for reference only
@@ -52,9 +54,8 @@ python -m experiments.run_mission   # one end-to-end mission
 | 0 | Bug fixes, package layout, config, tests | done |
 | 1 | JPEG internals (DCT, quantisation, Huffman, bitstream), measured: `python -m experiments.run_compression` | done |
 | 2 | Real PSO routing (random-key PSO vs Dijkstra vs exhaustive optimum): `python -m experiments.run_routing` | done |
-| 3 | Real multi-hop swarm network (TCP/UDP, real ViT split per tier, energy) | planned |
+| 3 | Real multi-hop swarm network (TCP/UDP, real ViT split per tier, energy): `python -m experiments.run_mission --transport tcp\|udp` | done |
 | 4 | Async split learning with staleness-weighted updates vs sync | planned |
 | 5 | Scaling experiments N = 3, 6, 9, 12, 15 | planned |
 
-Known Phase 0 limitations: the network backend still uses the July toy model (its prediction is meaningless),
-relays don't forward yet.
+Known limitations: all nodes run on one laptop over loopback, so wireless delay, loss and energy are MODELED (see METRICS.md); the ViT head is still ImageNet's (DOTA training comes in Phase 4).

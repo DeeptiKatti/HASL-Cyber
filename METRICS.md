@@ -16,37 +16,87 @@ CSV column names carry the label as a suffix (`..._MEASURED`, `..._MODELED`, `..
 
 ---
 
-## 1. `outputs/logs/mission_log.csv` (Phase 0 backend, `hasl/network/backend.py`)
+## 1. `outputs/logs/mission_log.csv` (Phase 3, `experiments/run_mission.py`)
 
-One row per drone transmission received by the Base Station.
+**What runs (for the viva).** The Base Station is its own process with the server half of the real ViT-B/16. Every
+drone is a `Node` with its **own TCP and UDP socket** (port = 29500 + drone number). A source drone computes
+`ClientViT(cut)` on a real DOTA image, picks a PSO route, and sends the smashed data **only to the next hop**. Each relay
+**really receives, counts, stores and then forwards** the message (store-and-forward per message). The Base Station
+runs `ServerViT(cut)` and sends an ACK back along the **reverse route**. A test (`tests/test_network.py`) records every
+connection and checks that nodes only ever talk to their route neighbours (no shortcut to the Base Station).
 
-| Column | Unit | Label | How it is obtained |
+**Wire format (no pickle).** JSON header in a control frame (4-byte length + UTF-8 JSON) + raw tensor bytes
+(`numpy.tobytes`, little-endian) split into **data packets of 1500 B including a 14-byte header**
+(magic, message id, sequence number, total) → 1,486 tensor bytes per packet → **408 packets** for float32 smashed data.
+Headers are validated (allowed dtypes, size limits, shape × itemsize = payload size, known nodes).
+
+**Loss and recovery.**
+* Loss is **MODELED** per hop: p(d) = p0 + (p_edge − p0)·(d/R)², p0 = 1 %, p_edge = 10 %, R = 200 m. The *receiver*
+  decides each packet with a seeded random number (seed, message, hop, round, sequence), so runs are repeatable.
+  The packet really travelled over the socket (and its energy is spent); it is then discarded.
+* **UDP:** lost packets stay lost. A relay forwards only the packets it holds. The Base Station fills missing bytes with
+  zeros and still runs the model, so the damage shows up in `top1_matches_full` and `logits_max_abs_diff_vs_full`.
+* **TCP:** loopback TCP never loses data and Windows does not expose per-connection TCP retransmission counters, so TCP
+  recovery is **emulated on the real TCP socket**: the receiver sends a NACK listing the packets the modeled channel
+  dropped, the sender **really re-sends them**, repeat until none are missing. `retransmissions_MEASURED` therefore
+  counts real re-sends on the socket (**emulated TCP recovery of modeled loss**), not kernel TCP retransmissions.
+* Control frames (header/BEGIN/END/NACK/OK/READY/DONE) and the ACK are **reliable and not subject to modeled loss**;
+  their bytes are counted (`hop_log.csv`) and they cost energy like data.
+
+| Column | Unit | Label | Meaning |
 |---|---|---|---|
-| `timestamp` | date-time | — | Wall clock when the row was written |
-| `source_drone` | — | — | Drone that sent the data |
-| `tier` | — | — | Weak / Medium / Strong (from `configs/default.yaml`) |
-| `route_path` | — | — | Route chosen by the PSO in `hasl/swarm/routing.py` (Phase 2; rows written before Phase 2 used 5 random candidates) |
-| `num_relays_MEASURED` | count | MEASURED | Number of intermediate drones in `route_path` (route length − source − Base Station). **Phase 0: relays do not forward yet**; the data goes over one direct TCP connection |
-| `total_distance_m_MODELED` | m | MODELED | Sum of Euclidean hop distances between *assumed* drone positions (seeded random in a 500 × 500 m area) |
-| `socket_transfer_s_MEASURED` | s | MEASURED | `time.time()` at the server after the last byte arrived − `time.time()` on the drone just before `sendall` (same machine, same clock). Loopback TCP, includes pickle deserialisation start |
-| `link_delay_s_MODELED` | s | MODELED | Σ over hops of `d × 1e-4 + 0.005` (formula kept from the July backend; constants are assumed, not derived). Replaced in Phase 3 by a bitrate + distance model |
-| `client_compute_s_MEASURED` | s | MEASURED | `time.perf_counter()` around the drone's **toy** front-end forward pass |
-| `payload_bytes_MEASURED` | bytes | MEASURED | Length of the byte string the server socket actually received (pickled payload incl. 196 × 512 float32 tensor) |
-| `jpeg_bytes_MEASURED` | bytes | MEASURED | `os.path.getsize` of the compressed JPEG the drone loaded |
-| `start_battery_pct_MODELED` | % | MODELED | Assumed starting battery (seeded uniform 65–100 %). **No energy is deducted in Phase 0**; per-drone energy accounting arrives in Phase 3 |
-| `staleness_tau_MEASURED` | updates | MEASURED | Base Station model version at arrival − version the drone started from |
-| `alpha_MODELED` | — | MODELED | α = 1 / (1 + τ)^γ, γ from config. **Logged only; not applied until Phase 4** (scaling logits, as the July code did, never changes the argmax prediction) |
-| `toy_prediction_class_MEANINGLESS` | class id | MEANINGLESS | argmax of an **untrained, randomly initialised** toy Transformer. Replaced by the real ViT in Phase 3 |
+| `run_id`, `timestamp`, `n_drones`, `transport`, `packet_size_B`, `smashed_dtype` | — | — | Run settings |
+| `source`, `tier` | — | — | Source drone and tier |
+| `vit_blocks` | blocks | — | Cut point chosen by the battery-aware scheduler (Weak 2 / Medium 4 / Strong 6; one tier lower if battery < 20 %) |
+| `route` | — | — | PSO route (Phase 2), computed with the batteries at send time |
+| `num_relays_MEASURED` | count | MEASURED | Intermediate drones that actually forwarded |
+| `hop_distances_m_MODELED`, `total_distance_m_MODELED` | m | MODELED | From assumed positions |
+| `hop_loss_prob_MODELED` | 0–1 | MODELED | p(d) for each hop |
+| `image_id` | — | — | DOTA val image (first 1024×1024 val images, one per source) |
+| `jpeg_bytes_MEASURED` | B | MEASURED | OpenCV JPEG (q50) of the full 1024×1024 tile |
+| `input224_jpeg_bytes_MEASURED` | B | MEASURED | OpenCV JPEG (q50) of the tile resized to the 224×224 ViT input |
+| `smashed_bytes_MEASURED` | B | MEASURED | Raw tensor bytes sent: [1, 197, 768] × 4 B = 605,184 (float32) or 302,592 (float16). **Same for every tier**: every ViT block outputs 197 × 768 |
+| `header_bytes_MEASURED` | B | MEASURED | Size of the JSON header control frame |
+| `n_packets` | count | — | ⌈smashed bytes / 1486⌉ |
+| `packets_sent_source_MEASURED` | count | MEASURED | Packets the source wrote on hop 1, **including** re-sends |
+| `packets_received_bs_MEASURED` | count | MEASURED | Distinct packets the Base Station holds at the end |
+| `packets_dropped_modeled_MEASURED` | count | MEASURED count of MODELED losses | Sum over all receivers of packets discarded by the modeled channel |
+| `packets_lost_real_MEASURED` | count | MEASURED | UDP datagrams sent but never seen by the receiver (real loopback loss, e.g. buffer overflow); always 0 for TCP |
+| `retransmissions_MEASURED` | count | MEASURED (**emulated TCP recovery of modeled loss**) | Sum over all senders of real re-sends triggered by NACKs; 0 for UDP |
+| `packet_delivery_ratio_MEASURED` | 0–1 | MEASURED | `packets_received_bs / n_packets` (end-to-end, distinct packets) |
+| `client_compute_s_MEASURED` | s | MEASURED | `perf_counter` around `ClientViT(cut)` on the drone (per-tier threads = emulated hardware; other drones' forwarding and the Base Station run at the same time on the same CPU) |
+| `server_compute_s_MEASURED` | s | MEASURED | `perf_counter` around `ServerViT(cut)` at the Base Station |
+| `loopback_transfer_s_MEASURED` | s | MEASURED | Base Station "all packets received" − source "first packet sent" (`time.time`, same machine clock) |
+| `per_hop_loopback_s_MEASURED` | s | MEASURED | Per hop: receiver done − sender start (includes NACK rounds) |
+| `air_delay_s_MODELED` | s | MODELED | Σ hops (bits actually put on that hop, incl. re-sends and control frames) / 6 Mbit/s + d / c |
+| `e2e_delay_s_MODELED` | s | MODELED | client compute (measured) + air delay (modeled) + server compute (measured) |
+| `e2e_wallclock_s_MEASURED` | s | MEASURED | Source starts computing → Base Station finished inference. Includes **waiting for the shared compute lock** behind other sources, so later sources show larger values |
+| `throughput_loopback_bps_MEASURED` | bit/s | MEASURED | 8 × smashed bytes / loopback transfer time |
+| `throughput_air_bps_MODELED` | bit/s | MODELED | 8 × smashed bytes / air delay |
+| `energy_compute_source_J_MODELED` | J | MODELED | cpu_power_w × client compute time |
+| `energy_tx_source_J_MODELED`, `energy_rx_source_J_MODELED` | J | MODELED | First-order radio model on the bytes the source sent / received (data, control, ACK) |
+| `energy_relays_J_MODELED` | J | MODELED | Sum of all relays' rx + tx energy for this message |
+| `energy_total_J_MODELED` | J | MODELED | Source + relays (Base Station is mains-powered, not counted) |
+| `battery_start_pct_source_MODELED`, `battery_end_pct_source_MODELED` | % | MODELED | Source battery before its compute and after its last radio action for this message |
+| `relay_battery_start_end_pct_MODELED` | % | MODELED | `relay:start->end` for every relay; a relay serving two sources continues from its previous value (one shared swarm state) |
+| `tensor_sha256_ok_MEASURED` | bool | MEASURED | sha256 of the bytes the Base Station rebuilt == the source's sha256 (bit-exact delivery) |
+| `missing_packets_at_bs_MEASURED` | count | MEASURED | Packets the Base Station had to zero-fill (UDP) |
+| `logits_max_abs_diff_vs_full_MEASURED` | — | MEASURED | max |Base Station logits − full ViT run locally on the same image|. 0 = the split network path changed nothing |
+| `top1_matches_full_MEASURED` | bool | MEASURED | Same top-1 class as the full ViT (ImageNet head: a **path check, not DOTA accuracy**; DOTA accuracy comes in Phase 4) |
+| `error` | — | — | Empty unless this source failed (then the message is shown, never hidden) |
 
-## 2. Console metrics printed by `experiments/run_mission.py`
+**`outputs/logs/hop_log.csv`**: one row per node per message (source, every relay, Base Station) with the same
+counters per node: packets rx / dropped (modeled) / kept / lost (real) / tx / retransmissions / NACK rounds, data,
+control and ACK bytes in each direction, timestamps (first/last/done receive, start/done send), distances to the previous
+and next hop, energy (compute / tx / rx, MODELED) and battery start/end % (MODELED).
 
-| Printed value | Unit | Label | How |
-|---|---|---|---|
-| Stitching time | s | MEASURED | `perf_counter` around `stitch_images` (4 DOTA tiles) |
-| Original size / compressed size | KB | MEASURED | `os.path.getsize` of stitched map / compressed JPEG |
-| Compression ratio | × | MEASURED | original bytes ÷ compressed bytes. **Note:** the stitched map is itself saved as a JPEG by OpenCV, so this is JPEG(default quality) → JPEG(q = 50), not raw → JPEG. Phase 1 reports raw-pixel → JPEG with DCT/quantisation/Huffman internals |
-| Compression time | s | MEASURED | `perf_counter` around `compress_image` (includes file read/write) |
-| send→ACK time | s | MEASURED | Drone-side `perf_counter` from `sendall` start to ACK fully received (loopback) |
+**`outputs/logs/swarm_state.json`**: the shared battery state after the mission (per drone: tier, position, capacity,
+energy used and its compute/tx/rx breakdown, battery %). `mission.resume_state: true` (or `--resume`) continues from it.
+
+**Smashed data vs JPEG (honest size comparison).** In the Phase 3 runs the float32 smashed data (605,184 B) was
+5.6–7.5× larger than a q50 JPEG of the whole 1024×1024 tile (80,484–107,604 B) and 74–112× larger than a q50 JPEG of the
+224×224 model input (5,414–8,213 B); float16 halves it.
+Split learning here buys **compute offload and not sending raw images**, not bandwidth.
 
 ## 2b. `outputs/logs/compression_results.csv` (Phase 1, `experiments/run_compression.py`)
 
@@ -176,24 +226,59 @@ The July 2026 runs (7 rows, kept unchanged because the report cites the
 | `Staleness` | updates | MEASURED | As above |
 | `Prediction_Class` | class id | MEANINGLESS | Untrained toy model |
 
+## 3a. Legacy file: `outputs/logs/mission_log_phase0.csv` (Phase 0 backend, now `legacy/backend_phase0.py`)
+
+One row per drone transmission received by the Base Station.
+
+| Column | Unit | Label | How it is obtained |
+|---|---|---|---|
+| `timestamp` | date-time | — | Wall clock when the row was written |
+| `source_drone` | — | — | Drone that sent the data |
+| `tier` | — | — | Weak / Medium / Strong (from `configs/default.yaml`) |
+| `route_path` | — | — | Route chosen by the PSO in `hasl/swarm/routing.py` (Phase 2; rows written before Phase 2 used 5 random candidates) |
+| `num_relays_MEASURED` | count | MEASURED | Number of intermediate drones in `route_path` (route length − source − Base Station). **Phase 0: relays do not forward yet**; the data goes over one direct TCP connection |
+| `total_distance_m_MODELED` | m | MODELED | Sum of Euclidean hop distances between *assumed* drone positions (seeded random in a 500 × 500 m area) |
+| `socket_transfer_s_MEASURED` | s | MEASURED | `time.time()` at the server after the last byte arrived − `time.time()` on the drone just before `sendall` (same machine, same clock). Loopback TCP, includes pickle deserialisation start |
+| `link_delay_s_MODELED` | s | MODELED | Σ over hops of `d × 1e-4 + 0.005` (formula kept from the July backend; constants are assumed, not derived). Replaced in Phase 3 by a bitrate + distance model |
+| `client_compute_s_MEASURED` | s | MEASURED | `time.perf_counter()` around the drone's **toy** front-end forward pass |
+| `payload_bytes_MEASURED` | bytes | MEASURED | Length of the byte string the server socket actually received (pickled payload incl. 196 × 512 float32 tensor) |
+| `jpeg_bytes_MEASURED` | bytes | MEASURED | `os.path.getsize` of the compressed JPEG the drone loaded |
+| `start_battery_pct_MODELED` | % | MODELED | Assumed starting battery (seeded uniform 65–100 %). **No energy is deducted in Phase 0**; per-drone energy accounting arrives in Phase 3 |
+| `staleness_tau_MEASURED` | updates | MEASURED | Base Station model version at arrival − version the drone started from |
+| `alpha_MODELED` | — | MODELED | α = 1 / (1 + τ)^γ, γ from config. **Logged only; not applied until Phase 4** (scaling logits, as the July code did, never changes the argmax prediction) |
+| `toy_prediction_class_MEANINGLESS` | class id | MEANINGLESS | argmax of an **untrained, randomly initialised** toy Transformer. Replaced by the real ViT in Phase 3 |
+
+### Console metrics printed by the Phase 0 mission (`legacy/run_mission_phase0.py`)
+
+| Printed value | Unit | Label | How |
+|---|---|---|---|
+| Stitching time | s | MEASURED | `perf_counter` around `stitch_images` (4 DOTA tiles) |
+| Original size / compressed size | KB | MEASURED | `os.path.getsize` of stitched map / compressed JPEG |
+| Compression ratio | × | MEASURED | original bytes ÷ compressed bytes. **Note:** the stitched map is itself saved as a JPEG by OpenCV, so this is JPEG(default quality) → JPEG(q = 50), not raw → JPEG. Phase 1 reports raw-pixel → JPEG with DCT/quantisation/Huffman internals |
+| Compression time | s | MEASURED | `perf_counter` around `compress_image` (includes file read/write) |
+| send→ACK time | s | MEASURED | Drone-side `perf_counter` from `sendall` start to ACK fully received (loopback) |
+
 ## 4. Legacy tensors: `outputs/tensors/received_tensor_Drone_1_202607*.pt`
 
 The nine July files contain **[1, 196, 512] float32 tensors from the July toy model** (random 512-dim linear projector +
 random linear layers). They are **not** ViT activations. Real ViT-B/16 smashed data is **[B, 197, 768]**
-(`hasl/models/split_vit.py`). New Phase 0 runs still write toy tensors here (same toy model) until Phase 3.
+(`hasl/models/split_vit.py`). The Phase 3 network does not save tensors; it checks them with sha256 instead.
 
 ## 5. Assumed parameters (all MODELED inputs, in `configs/default.yaml`)
 
 | Parameter | Value | Label | Source |
 |---|---|---|---|
 | `tiers.*.cpu_power_w` | Weak 2.0, Medium 3.5, Strong 5.0 W | assumed parameter (MODELED) | Shruti's evaluator `config.py` |
-| `tiers.*.tx_power_w` | Weak 1.2, Medium 1.5, Strong 2.0 W | assumed parameter (MODELED) | Shruti's evaluator `config.py` |
+| `tiers.*.tx_power_w` | Weak 1.2, Medium 1.5, Strong 2.0 W | assumed parameter, **UNUSED** | Shruti's evaluator `config.py`. Kept for reference only; radio energy uses ONLY the first-order radio model (team decision, Phase 3) |
 | `tiers.*.battery_mah`, `battery_v` | Weak 1500 mAh @ 7.4 V; Medium 2500 mAh @ 7.7 V; Strong 5000 mAh @ 15.2 V | assumed parameter (MODELED) | Typical small-drone packs (team choice) |
 | Battery capacity (computed) | Weak 39,960 J; Medium 69,300 J; Strong 273,600 J | MODELED | `mAh / 1000 × 3600 × V` in `hasl/config.py::battery_capacity_j` |
 | `radio.e_elec_j_per_bit` | 50 nJ/bit | assumed parameter (MODELED) | Heinzelman et al., 2000 (first-order radio model) |
 | `radio.eps_amp_j_per_bit_m2` | 100 pJ/bit/m² | assumed parameter (MODELED) | Heinzelman et al., 2000 |
 | `radio.comm_range_m` | 200 m | assumed parameter (MODELED) | Smallest of {120, 150, 175, 200, 250} m that connects all 15 seeded drones to the BS; ≈1.7× the random-graph connectivity threshold (~120 m); typical small-drone Wi-Fi range. See section 2c |
-| `radio.bitrate_bps` | 6 Mbit/s | assumed parameter (MODELED) | Only used by the optional "extended" routing fitness |
+| `radio.bitrate_bps` | 6 Mbit/s | assumed parameter (MODELED) | Air delay in Phase 3 (`air_delay_s_MODELED`) and the optional "extended" routing fitness |
+| `channel.loss_p0`, `loss_p_edge` | 1 %, 10 % | assumed parameter (MODELED) | Per-hop packet loss p(d) = p0 + (p_edge − p0)·(d/R)², seed `channel.seed` = 42 |
+| `network.packet_size_bytes` | 1500 B (incl. 14 B header → 1486 data bytes) | design setting | Standard Ethernet MTU (team / guide choice) |
+| `network.smashed_dtype` | float32 | design setting | float16 available as an option (Phase 5) |
 | `routing.battery_weight` | 0.4 | design setting | The 0.4 in the report's fitness F = D − 0.4·B |
 | `routing.pso.*` | 30 particles, ≤100 iterations, patience 30, w = 0.7298, c1 = c2 = 1.49618, v_max = 0.3, seed 42 | design setting | w, c1, c2 = Clerc & Kennedy (2002) constriction-equivalent values |
 | `routing.extended.w_*` | 100, 100, 0.4, 1 | assumed weights | Optional extended fitness only; **not** used for any reported result |
@@ -202,7 +287,7 @@ random linear layers). They are **not** ViT activations. Real ViT-B/16 smashed d
 | `swarm.placement` | re-draw until connected, ≤ 10,000 re-draws | design setting (**Phase 5**) | Team decision: every swarm size N = 3…15 uses the same 500 × 500 m area and 200 m range; positions come from a fixed seed and are re-drawn until every drone can reach the Base Station; the number of re-draws will be logged. (Without this, the seeded positions connect only 1/3 drones at N = 3 and 5/6 at N = 6.) |
 | `swarm.routing_stress_sizes` | 50, 100 | design setting (optional, Phase 5) | Routing stress test, PSO vs Dijkstra on F and time (exhaustive search no longer feasible) |
 | `tiers.*.vit_blocks` | Weak 2, Medium 4, Strong 6 | design setting | Number of real ViT blocks run on the drone (the cut point). **This is the main heterogeneity.** |
-| `tiers.*.torch_threads` | Weak 1, Medium 2, Strong 4 | **emulated hardware** | Limits CPU threads to mimic slower drone processors. Secondary to `vit_blocks`. Used from Phase 3 |
+| `tiers.*.torch_threads` | Weak 1, Medium 2, Strong 4 | **emulated hardware** | `torch.set_num_threads` during the drone's ViT compute, to mimic slower processors. Secondary to `vit_blocks`. Used in Phase 3 |
 | `scheduler.low_battery_pct` | 20 % | design setting | Shruti's rule: below 20 %, run the next lower tier's block count |
 
 Energy equations (`hasl/swarm/energy.py`), all MODELED:
