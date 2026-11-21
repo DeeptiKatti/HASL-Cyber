@@ -251,3 +251,125 @@ def plot_jpeg_comparison(rows, output_path, crop=128):
     fig.savefig(output_path, dpi=130)
     plt.close(fig)
     return output_path
+
+
+# =========================================================================== Phase 4: training figures
+# Validated reference categorical palette (dataviz skill), fixed order, never cycled.
+_SERIES = ["#2a78d6", "#eb6834", "#1baf7a"]
+TIER_COLOR = {"Weak": _SERIES[0], "Medium": _SERIES[1], "Strong": _SERIES[2]}
+
+
+def _style(ax):
+    ax.grid(True, color=_GRID, lw=0.6)
+    ax.tick_params(colors=_INK_MUTED, labelsize=8)
+    for s in ax.spines.values():
+        s.set_color(_GRID)
+
+
+def plot_tier_benchmark(rows, output_path):
+    """rows: dicts from tier_benchmark.csv. Median bar + IQR whiskers, limited vs unlimited threads."""
+    tiers = ["Weak", "Medium", "Strong"]
+    fig, axes = plt.subplots(1, 2, figsize=(10.5, 4.0))
+    for ax, workload, title in zip(axes, ("infer_b1", "train_b8"),
+                                   ("Drone inference, batch 1 (Phase 3 path)", "Drone training step, batch 8 (Phase 4 path)")):
+        for j, limited in enumerate((True, False)):
+            sel = {r["tier"]: r for r in rows if r["workload"] == workload and str(r["thread_limited"]) == str(limited)}
+            xs = np.arange(3) + (j - 0.5) * 0.38
+            med = [float(sel[t]["median_s_MEASURED"]) * 1000 for t in tiers]
+            lo = [med[i] - float(sel[t]["q1_s_MEASURED"]) * 1000 for i, t in enumerate(tiers)]
+            hi = [float(sel[t]["q3_s_MEASURED"]) * 1000 - med[i] for i, t in enumerate(tiers)]
+            colors = [TIER_COLOR[t] for t in tiers]
+            ax.bar(xs, med, width=0.34, color=colors, alpha=1.0 if limited else 0.45, edgecolor="white", linewidth=2,
+                   yerr=[lo, hi], capsize=3, error_kw={"ecolor": _INK, "lw": 1})
+            for x, m, t in zip(xs, med, tiers):
+                ax.text(x, m * 1.02 + 2, f"{m:.0f}\n{sel[t]['threads']} thr", ha="center", va="bottom",
+                        fontsize=7, color=_INK)
+        ax.set_xticks(range(3))
+        ax.set_xticklabels([f"{t}\n{c} blocks" for t, c in zip(tiers, (2, 4, 6))], fontsize=8.5, color=_INK)
+        ax.set_ylabel("median time (ms)  [MEASURED]", fontsize=8.5, color=_INK_MUTED)
+        ax.set_title(title, fontsize=10, color=_INK, loc="left")
+        _style(ax)
+        ax.set_ylim(0, ax.get_ylim()[1] * 1.15)
+    from matplotlib.patches import Patch
+    axes[0].legend(handles=[Patch(color=_INK_MUTED, alpha=1.0, label="limited threads (emulated hardware)"),
+                            Patch(color=_INK_MUTED, alpha=0.45, label="all threads")],
+                   fontsize=7.5, frameon=False, loc="upper left")
+    fig.suptitle("Isolated per-tier drone compute: median of 20 runs, whiskers = IQR (MEASURED, this laptop's CPU)",
+                 fontsize=10.5, color=_INK)
+    fig.tight_layout()
+    return _save(fig, output_path)
+
+
+def plot_training_loss(runs, output_path, window=10):
+    """runs: list of (label, rows) where rows have images_seen_total, tier, loss. One panel per run."""
+    fig, axes = plt.subplots(1, len(runs), figsize=(4.6 * len(runs), 3.8), sharey=True)
+    axes = np.atleast_1d(axes)
+    for ax, (label, rows) in zip(axes, runs):
+        for tier, color in TIER_COLOR.items():
+            pts = [(int(r["images_seen_total"]), float(r["loss_MEASURED"])) for r in rows if r["tier"] == tier]
+            if not pts:
+                continue
+            x, y = zip(*pts)
+            ax.plot(x, y, color=color, lw=0.8, alpha=0.25)
+            k = min(window, len(y))
+            sm = np.convolve(y, np.ones(k) / k, mode="valid")
+            ax.plot(x[k - 1:], sm, color=color, lw=2, label=f"{tier} (rolling mean of {k})")
+        ax.set_title(label, fontsize=10, color=_INK, loc="left")
+        ax.set_xlabel("training images processed (all drones)", fontsize=8.5, color=_INK_MUTED)
+        _style(ax)
+    axes[0].set_ylabel("BCE training loss per batch  [MEASURED]", fontsize=8.5, color=_INK_MUTED)
+    axes[0].legend(fontsize=7.5, frameon=False)
+    fig.suptitle("Training loss per drone (faint = each batch, bold = rolling mean)", fontsize=10.5, color=_INK)
+    fig.tight_layout()
+    return _save(fig, output_path)
+
+
+def plot_staleness(runs, output_path):
+    """runs: list of (label, rows) for ASYNC runs. Histogram of measured tau per tier (grouped bars)."""
+    fig, axes = plt.subplots(1, len(runs), figsize=(5.2 * len(runs), 3.6), sharey=True)
+    axes = np.atleast_1d(axes)
+    for ax, (label, rows) in zip(axes, runs):
+        taus = sorted({int(r["tau_MEASURED"]) for r in rows})
+        xs = np.arange(len(taus))
+        for j, (tier, color) in enumerate(TIER_COLOR.items()):
+            sel = [int(r["tau_MEASURED"]) for r in rows if r["tier"] == tier]
+            if not sel:
+                continue
+            frac = [sel.count(t) / len(sel) for t in taus]
+            ax.bar(xs + (j - 1) * 0.27, frac, width=0.25, color=color, edgecolor="white", linewidth=1.5,
+                   label=f"{tier} (n = {len(sel)}, mean tau {np.mean(sel):.2f})")
+        ax.set_xticks(xs)
+        ax.set_xticklabels([str(t) for t in taus], fontsize=8, color=_INK)
+        ax.set_xlabel("staleness tau (server updates by other drones)  [MEASURED]", fontsize=8.5, color=_INK_MUTED)
+        ax.set_title(label, fontsize=10, color=_INK, loc="left")
+        ax.legend(fontsize=7.5, frameon=False)
+        _style(ax)
+    axes[0].set_ylabel("fraction of that drone's updates", fontsize=8.5, color=_INK_MUTED)
+    fig.suptitle("Staleness distribution per tier (asynchronous runs)", fontsize=10.5, color=_INK)
+    fig.tight_layout()
+    return _save(fig, output_path)
+
+
+def plot_images_vs_time(curves, output_path):
+    """curves: list of (label, measured [(images, t)], modeled [(images, t)]). Two panels, same y axis."""
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.0), sharey=True)
+    for ax, idx, title in zip(axes, (1, 2), ("MEASURED wall-clock (one laptop, loopback network)",
+                                              "MODELED timeline (measured compute + modeled 6 Mbit/s air delay)")):
+        for j, ((label, *series), color) in enumerate(zip(curves, _SERIES)):
+            pts = series[idx - 1]
+            t = [p[1] / 60 for p in pts]
+            n = [p[0] for p in pts]
+            ax.plot(t, n, color=color, lw=2, label=label)
+            ax.plot([t[-1]], [n[-1]], "o", color=color, ms=5, mec="white", mew=1.2)
+            # finish times stacked bottom-right so they never overlap
+            ax.text(0.98, 0.06 + 0.08 * (len(curves) - 1 - j), f"{label}: {n[-1]} images at {t[-1]:.1f} min",
+                    transform=ax.transAxes, ha="right", fontsize=8, color=_INK,
+                    bbox=dict(boxstyle="round,pad=0.2", fc="white", ec=color, lw=1))
+        ax.set_title(title, fontsize=9.5, color=_INK, loc="left")
+        ax.set_xlabel("time since start (min)", fontsize=8.5, color=_INK_MUTED)
+        _style(ax)
+    axes[0].set_ylabel("training images processed by the server", fontsize=8.5, color=_INK_MUTED)
+    axes[0].legend(fontsize=8, frameon=False, loc="upper left")
+    fig.suptitle("Synchronous vs asynchronous split learning: images processed over time", fontsize=10.5, color=_INK)
+    fig.tight_layout()
+    return _save(fig, output_path)

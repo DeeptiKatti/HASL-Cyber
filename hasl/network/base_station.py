@@ -25,7 +25,7 @@ import torch
 
 from hasl.config import load_config
 from hasl.network import protocol as P
-from hasl.network.node import BS, Node
+from hasl.network.node import BS, Node, known_nodes  # noqa: F401  (known_nodes re-exported)
 
 READY = "BASE_STATION_READY"
 
@@ -55,10 +55,6 @@ def make_vit_deliver(cfg):
                 "logits_f32_b64": base64.b64encode(out.tobytes()).decode("ascii")}
 
     return on_deliver
-
-
-def known_nodes(n_drones):
-    return [BS] + [f"Drone_{i}" for i in range(1, n_drones + 1)]
 
 
 def main(argv=None):

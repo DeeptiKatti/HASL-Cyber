@@ -12,6 +12,7 @@ pillow==12.3.0
 matplotlib==3.11.0
 pandas==3.0.3
 PyYAML==6.0.3
+scikit-learn==1.9.0   # Phase 4 metrics (F1, average precision)
 
 # notebooks
 jupyter==1.1.1

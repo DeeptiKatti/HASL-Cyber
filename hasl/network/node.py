@@ -37,6 +37,10 @@ from hasl.swarm.energy import radio_rx_energy_j, radio_tx_energy_j
 BS = "Base_Station"
 
 
+def known_nodes(n_drones):
+    return [BS] + [f"Drone_{i}" for i in range(1, n_drones + 1)]
+
+
 def port_of(name, base_port):
     if name == BS:
         return base_port
@@ -132,6 +136,16 @@ class Node:
     def _connect(self, name):
         return socket.create_connection((self.host, port_of(name, self.base_port)), timeout=self.timeout)
 
+    def _role(self, h):
+        if self.name == BS:
+            return "bs"
+        return "dest" if h["route"][-1] == self.name else "relay"
+
+    def export_records(self):
+        """JSON-serialisable copy of every per-message record of this node (MEASURED counters)."""
+        with self.lock:
+            return {str(k): dict(v) for k, v in self.records.items()}
+
     def _check_header(self, frame):
         h = P.validate_header(frame.get("header"), self.known, self.max_payload)
         hop = frame.get("hop_index")
@@ -176,7 +190,7 @@ class Node:
     def _receive_tcp(self, conn, frame, nb):
         h, hop = self._check_header(frame)
         msg, total, psize = h["msg_id"], h["n_packets"], h["packet_size"]
-        rec = self.record(msg, "bs" if self.name == BS else "relay", hop)
+        rec = self.record(msg, self._role(h), hop)
         rec["ctrl_bytes_rx"] += nb
         rec["dist_prev_m"] = d_prev = h["hop_distances_m"][hop - 1]
         expected, round_no, chunks = int(frame["count"]), 0, {}
@@ -215,7 +229,7 @@ class Node:
     def _receive_udp(self, conn, frame, nb):
         h, hop = self._check_header(frame)
         msg = h["msg_id"]
-        rec = self.record(msg, "bs" if self.name == BS else "relay", hop)
+        rec = self.record(msg, self._role(h), hop)
         rec["ctrl_bytes_rx"] += nb
         rec["dist_prev_m"] = d_prev = h["hop_distances_m"][hop - 1]
         buf = _UdpBuffer(h, hop, self.channel.drop_mask(msg, hop, 0, h["n_packets"], d_prev), rec)
@@ -275,11 +289,12 @@ class Node:
         # MODELED energy of the receive phase: radio receives data + control, sends control replies back
         self.spend(rec, radio_rx_energy_j(8 * (rec["bytes_rx"] + rec["ctrl_bytes_rx"]), self.radio), "rx")
         self.spend(rec, radio_tx_energy_j(8 * rec["ctrl_bytes_tx"], rec["dist_prev_m"], self.radio), "tx")
-        if self.name == h["route"][-1]:                       # Base Station: deliver, then ACK back
+        if self.name == h["route"][-1]:                       # final node: deliver, then ACK back (if wanted)
             results = self.on_deliver(h, chunks, rec)
-            ack = {"type": "ACK", "msg_id": h["msg_id"], "route": h["route"],
-                   "hop_distances_m": h["hop_distances_m"], "bs": {**rec, **results}}
-            self._send_ack(ack, rec)
+            if h.get("ack", True):
+                ack = {"type": "ACK", "msg_id": h["msg_id"], "route": h["route"],
+                       "hop_distances_m": h["hop_distances_m"], "bs": {**rec, **(results or {})}}
+                self._send_ack(ack, rec)
         else:                                                  # relay: store-and-forward
             self.send(h, hop, chunks, rec)
 

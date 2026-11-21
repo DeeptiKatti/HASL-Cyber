@@ -211,6 +211,50 @@ iteration, with Dijkstra's F as a dashed line, for the 5 sources farthest from t
 `outputs/figures/routing_route_<source>.png` (all comm-range links in light grey, the **exact returned route**
 highlighted, tier = marker shape, battery % next to each drone).
 
+## 2d. Phase 4: split learning on DOTA v1.5 (`experiments/run_training.py`, `experiments/run_tier_benchmark.py`)
+
+**Task.** Multi-label: which of the 16 DOTA classes appear in an image (target = multi-hot vector built from the
+YOLO-OBB label file). Train subset 1,800 images (600 per drone, disjoint shards), val subset 450 images, both seeded
+and stratified so that `*_resized.png` images keep their share (~4.5 %). `*_resized.png` = a whole original image
+scaled down to fit 1024 px with black padding; they exist in **both** train and val and get the same preprocessing;
+val metrics are reported overall and separately for `tiles` and `resized` (the resized group is small, ~21 images).
+
+**What trains.** Each drone's own last client block (block cut−1) + server blocks 10–11 + final norm + a new 16-class
+head (shared). Everything else is frozen, but the gradient flows through the frozen server blocks back to the drone.
+Loss = BCEWithLogitsLoss, AdamW (lr 3e-4 head/norm, 3e-5 blocks). A test checks that gradients obtained through the
+split (drone → bytes → server → gradient bytes → drone) **equal** those of the unsplit model.
+
+**Processes.** Base Station trainer, 3 drone processes (one per tier: Drone_1 Weak cut 2 / 1 thread, Drone_5 Medium
+cut 4 / 2 threads, Drone_15 Strong cut 6 / 4 threads), and a relay host for the other 12 drones. The smashed batch
+travels the drone's PSO route hop by hop (TCP with emulated recovery of modeled loss, Phase 3 network); the **gradient
+of the smashed data travels back along the reverse route** as a normal packetised message.
+
+**Asynchrony.** The server version v increases by 1 per optimizer step. Each gradient reply tells the drone the new v;
+the drone's next request carries it. **τ = v at the server when it processes the request − v the drone last saw**
+(MEASURED: how many updates other drones made meanwhile). Update weight **α = 1/(1+τ)^γ** multiplies the loss, so it
+scales both the server step and the gradient returned to the drone. γ = 0 → no weighting.
+**Sync baseline:** the server waits for one batch from every drone (barrier), sums the gradients of the mean of their
+losses and makes ONE optimizer step per round (τ = 0 by construction). Runs are compared at an **equal number of
+training images** (1,920: async 240 steps of 8, sync 80 rounds × 3 drones × 8).
+
+| File | Row | Key columns (all `_MEASURED` unless marked) |
+|---|---|---|
+| `outputs/logs/training_log.csv` | one server update (sync: one per drone per round) | `tau`, `alpha_MODELED`, `loss` (unweighted BCE of that batch), `weighted_loss`, `t_client_fwd_s`, `t_server_s` (async: this update; **sync: the whole round's server time**), `t_client_bwd_s`, `t_queue_wait_s` (arrival → processing; sync: waiting at the barrier), `t_smashed_transfer_s` / `t_grad_transfer_s` (loopback, first packet sent → last packet received, all hops), `t_update_total_s` (drone: start of forward → end of backward), `wall_clock_s` (since GO), `smashed_bytes` / `grad_bytes` (raw tensor bytes, 4,841,472 at batch 8), `packets_fwd/back`, `retransmissions_fwd/back` (emulated TCP recovery of modeled loss), `air_delay_fwd/back_s_MODELED` (bits actually sent per hop / 6 Mbit/s + d/c), `energy_drone_J_MODELED`, `energy_relays_J_MODELED`, `battery_pct_drone_MODELED` |
+| `outputs/logs/sync_rounds.csv` | one sync round | `round_time_s` (end of previous round → end of this one), `server_s`, `slowest_drone` (last to arrive), `wait_s_<drone>` (its arrival → barrier released) |
+| `outputs/logs/eval_results.csv` | run × drone (tier) × subset (all / tiles / resized) | `micro_f1`, `macro_f1`, `mAP`, `ap_<class>`, `classes_excluded` (no positive image in that subset → no AP/F1), `wall_clock_s` (eval time) |
+| `outputs/logs/training_timeline.csv` | one server step, clock = MEASURED or MODELED | `images_seen`, `t_s`. **MODELED** rows replay the run with the MEASURED compute times of every update (client fwd, server, client bwd) plus the MODELED air delays: async = drones independent, server FIFO in arrival order; sync = each round ends when the slowest drone's (compute + air) is done |
+| `outputs/logs/training_summary.csv` | one run | `time_to_images_s_MEASURED` vs `time_to_images_s_MODELED`, `server_steps`, `startup_s`, `final_loss_mean_last20`, `tau_mean/max`, `updates_per_drone_MEASURED` / `_MODELED` |
+| `outputs/logs/tier_benchmark.csv` | tier × thread setting × workload | `median/q1/q3/iqr/min/max_s` of 20 timed repeats after 1 warm-up, one tier at a time, nothing else running. `infer_b1` = drone inference half, batch 1; `train_b8` = drone training step (frozen prefix + its block forward, backward, AdamW step), batch 8. `thread_limited` True = tier's `torch_threads` (**emulated hardware**), False = all 8 threads |
+
+Checkpoints (server trainable parts, each drone's block): `checkpoints/phase4/<run_id>_*.pt` (gitignored).
+Raw per-process dumps (node records, per-batch rows, merged battery state): `outputs/runs/<run_id>/` (gitignored).
+
+**Caveats.** One seed and ~1 epoch per run: absolute scores are modest and small differences between runs may be noise.
+All processes share one 8-core CPU, so concurrency is real but not three independent drone CPUs. With the per-tier thread
+limits the three tiers' drone compute is about equal (fewer blocks but fewer threads); the block count is the real
+heterogeneity (it moves work to the Base Station). The air delay is **not** slept during training; it only enters the
+MODELED timeline.
+
 ## 3. Legacy file: `outputs/logs/mission_log_july.csv`
 
 The July 2026 runs (7 rows, kept unchanged because the report cites the
@@ -289,6 +333,7 @@ random linear layers). They are **not** ViT activations. Real ViT-B/16 smashed d
 | `tiers.*.vit_blocks` | Weak 2, Medium 4, Strong 6 | design setting | Number of real ViT blocks run on the drone (the cut point). **This is the main heterogeneity.** |
 | `tiers.*.torch_threads` | Weak 1, Medium 2, Strong 4 | **emulated hardware** | `torch.set_num_threads` during the drone's ViT compute, to mimic slower processors. Secondary to `vit_blocks`. Used in Phase 3 |
 | `scheduler.low_battery_pct` | 20 % | design setting | Shruti's rule: below 20 %, run the next lower tier's block count |
+| `training.*` | 1,800 / 450 images, batch 8, 1,920 images per run, lr 3e-4 / 3e-5, wd 0.01, seed 42, BS 4 threads | design setting | Phase 4 budget agreed for this CPU (< 2 h total) |
 
 Energy equations (`hasl/swarm/energy.py`), all MODELED:
 

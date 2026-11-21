@@ -20,9 +20,12 @@ hasl/
   swarm/                 drone.py, swarm.py, scheduler.py (battery-aware), routing.py, energy.py
   network/               protocol.py (JSON header + raw bytes, packets), channel.py (modeled loss/delay),
                          node.py (one node = own TCP+UDP sockets, store-and-forward), base_station.py
+  training/              Phase 4: model_parts, core (server rules, timeline replay), server / drone_worker /
+                         relay_host processes, metrics
   viz/                   plots.py    (savefig only)
 experiments/            run_compression.py (Phase 1), run_routing.py (Phase 2),
-                        run_mission.py (Phase 3: 15 drones, 5 sources, real multi-hop TCP/UDP)
+                        run_mission.py (Phase 3: 15 drones, 5 sources, real multi-hop TCP/UDP),
+                        run_tier_benchmark.py, run_training.py, phase4_figures.py (Phase 4)
 tests/                   pytest smoke tests
 notebooks/               01-04 exploration notebooks (import from `hasl`)
 legacy/                  old code, for reference only
@@ -55,7 +58,7 @@ python -m experiments.run_mission   # one end-to-end mission
 | 1 | JPEG internals (DCT, quantisation, Huffman, bitstream), measured: `python -m experiments.run_compression` | done |
 | 2 | Real PSO routing (random-key PSO vs Dijkstra vs exhaustive optimum): `python -m experiments.run_routing` | done |
 | 3 | Real multi-hop swarm network (TCP/UDP, real ViT split per tier, energy): `python -m experiments.run_mission --transport tcp\|udp` | done |
-| 4 | Async split learning with staleness-weighted updates vs sync | planned |
+| 4 | Async split learning (alpha = 1/(1+tau)^gamma) vs sync on DOTA multi-label: `python -m experiments.run_tier_benchmark`, `python -m experiments.run_training --all` | done |
 | 5 | Scaling experiments N = 3, 6, 9, 12, 15 | planned |
 
-Known limitations: all nodes run on one laptop over loopback, so wireless delay, loss and energy are MODELED (see METRICS.md); the ViT head is still ImageNet's (DOTA training comes in Phase 4).
+Known limitations: all nodes run on one laptop over loopback, so wireless delay, loss and energy are MODELED (see METRICS.md); Phase 4 training is one seed, ~1 epoch per run (see METRICS.md 2d).

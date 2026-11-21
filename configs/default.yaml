@@ -158,3 +158,28 @@ routing:                  # Phase 2 (hasl/swarm/routing.py)
 
 async:
   staleness_gamma: 1.0    # alpha = 1 / (1 + tau)^gamma
+
+training:                 # Phase 4 (hasl/training/, experiments/run_training.py)
+  seed: 42
+  n_train: 1800           # train subset (stratified tiles / *_resized), split into one disjoint shard per drone
+  n_val: 450              # val subset, identical for every run
+  batch_size: 8
+  images_per_run: 1920    # async: 240 server updates of 8; sync: 80 rounds x 3 drones x 8
+  drones: null            # null = per tier, the drone farthest from the Base Station (multi-hop route)
+  trainable_server_blocks: [10, 11]   # + final norm + new 16-class head; each drone trains its block cut-1
+  lr_head: 3.0e-4         # head + norm
+  lr_blocks: 3.0e-5       # transformer blocks (server 10-11 and each drone's last client block)
+  weight_decay: 0.01
+  gammas: [0.0, 1.0]      # async runs; sync uses gamma 0 (tau is 0 by construction)
+  bs_threads: 4           # torch threads of the Base Station process
+  eval_batch: 32
+  threshold: 0.5          # for F1
+  start_timeout_s: 900    # processes must be ready (models loaded, shard images cached) within this
+  update_timeout_s: 900   # a drone waits at most this long for its gradient
+  pilot_updates: 20
+  time_limit_h: 2.0       # stop after the pilot if the predicted total is above this
+
+benchmark:                # Phase 4 isolated per-tier compute benchmark (experiments/run_tier_benchmark.py)
+  repeats: 20
+  warmup: 1
+  train_batch: 8
