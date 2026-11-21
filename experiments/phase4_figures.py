@@ -9,7 +9,8 @@ import os
 import sys
 
 from hasl.config import load_config
-from hasl.viz.plots import plot_images_vs_time, plot_staleness, plot_tier_benchmark, plot_training_loss
+from hasl.viz.plots import (plot_eval_comparison, plot_images_vs_time, plot_staleness, plot_tier_benchmark,
+                            plot_training_loss)
 
 
 def _read(path):
@@ -19,42 +20,55 @@ def _read(path):
         return list(csv.DictReader(f))
 
 
+TAGS = ["sync", "sync240", "async_g0", "async_g1"]
+LABELS = {"sync": "sync (80 steps)", "sync240": "sync (240 steps)", "async_g0": "async gamma=0",
+          "async_g1": "async gamma=1"}
+
+
+def tag_of(run_id):
+    return run_id.split("_", 2)[2] if run_id.count("_") >= 2 else run_id
+
+
 def latest_runs(logs):
-    """{('sync', 0.0) | ('async', 0.0) | ('async', 1.0): run_id} - most recent completed run of each kind."""
+    """{tag: run_id} - most recent completed run of each kind (sync, sync240, async_g0, async_g1)."""
     out = {}
     for r in _read(os.path.join(logs, "training_summary.csv")):
-        if "pilot" in r["run_id"]:
-            continue
-        out[(r["mode"], float(r["gamma"]))] = r["run_id"]
+        if tag_of(r["run_id"]) in TAGS:
+            out[tag_of(r["run_id"])] = r["run_id"]
     return out
-
-
-def label(mode, gamma):
-    return "sync" if mode == "sync" else f"async gamma={gamma:g}"
 
 
 def make_all(cfg=None):
     cfg = cfg or load_config()
     logs, figs = cfg["paths"]["logs"], cfg["paths"]["figures"]
     runs = latest_runs(logs)
-    order = [k for k in (("sync", 0.0), ("async", 0.0), ("async", 1.0)) if k in runs]
+    order = [k for k in TAGS if k in runs]
     train = _read(os.path.join(logs, "training_log.csv"))
     tl = _read(os.path.join(logs, "training_timeline.csv"))
     by_run = {rid: [r for r in train if r["run_id"] == rid] for rid in runs.values()}
     out = []
     if order:
-        out.append(plot_training_loss([(label(*k), by_run[runs[k]]) for k in order],
+        out.append(plot_training_loss([(LABELS[k], by_run[runs[k]]) for k in order],
                                       os.path.join(figs, "phase4_training_loss.png")))
-        asyn = [k for k in order if k[0] == "async"]
+        asyn = [k for k in order if k.startswith("async")]
         if asyn:
-            out.append(plot_staleness([(label(*k), by_run[runs[k]]) for k in asyn],
+            out.append(plot_staleness([(LABELS[k], by_run[runs[k]]) for k in asyn],
                                       os.path.join(figs, "phase4_staleness.png")))
         curves = []
         for k in order:
             rows = [r for r in tl if r["run_id"] == runs[k]]
             pts = lambda c: [(int(r["images_seen"]), float(r["t_s"])) for r in rows if r["clock"] == c]  # noqa: E731
-            curves.append((label(*k), pts("MEASURED"), pts("MODELED")))
+            curves.append((LABELS[k], pts("MEASURED"), pts("MODELED")))
         out.append(plot_images_vs_time(curves, os.path.join(figs, "phase4_images_vs_time.png")))
+        ev = [r for r in _read(os.path.join(logs, "eval_results.csv")) if r["subset"] == "all"]
+        groups = [(LABELS[k], {r["tier"]: float(r["mAP_MEASURED"]) for r in ev if r["run_id"] == runs[k]}) for k in order]
+        refs = {}
+        for rid, lab in (("reference_untrained", "untrained head"), ("reference_prevalence", "chance (class prevalence)")):
+            vals = [float(r["mAP_MEASURED"]) for r in ev if r["run_id"] == rid]
+            if vals:
+                refs[lab] = vals[-1]
+        if all(g[1] for g in groups):
+            out.append(plot_eval_comparison(groups, refs, os.path.join(figs, "phase4_eval_comparison.png")))
     bench = _read(os.path.join(logs, "tier_benchmark.csv"))
     if bench:
         out.append(plot_tier_benchmark(bench, os.path.join(figs, "phase4_tier_benchmark.png")))

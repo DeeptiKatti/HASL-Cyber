@@ -255,7 +255,7 @@ def plot_jpeg_comparison(rows, output_path, crop=128):
 
 # =========================================================================== Phase 4: training figures
 # Validated reference categorical palette (dataviz skill), fixed order, never cycled.
-_SERIES = ["#2a78d6", "#eb6834", "#1baf7a"]
+_SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]   # slots 1-4, fixed order
 TIER_COLOR = {"Weak": _SERIES[0], "Medium": _SERIES[1], "Strong": _SERIES[2]}
 
 
@@ -371,5 +371,31 @@ def plot_images_vs_time(curves, output_path):
     axes[0].set_ylabel("training images processed by the server", fontsize=8.5, color=_INK_MUTED)
     axes[0].legend(fontsize=8, frameon=False, loc="upper left")
     fig.suptitle("Synchronous vs asynchronous split learning: images processed over time", fontsize=10.5, color=_INK)
+    fig.tight_layout()
+    return _save(fig, output_path)
+
+
+def plot_eval_comparison(groups, refs, output_path, metric="mAP_MEASURED", title_metric="mAP"):
+    """groups: list of (run label, {tier: value}); refs: {reference label: value} drawn as horizontal lines."""
+    tiers = ["Weak", "Medium", "Strong"]
+    fig, ax = plt.subplots(figsize=(9.5, 4.2))
+    n = len(groups)
+    w = 0.8 / n
+    for j, ((label, vals), color) in enumerate(zip(groups, _SERIES)):
+        xs = np.arange(3) + (j - (n - 1) / 2) * w
+        ys = [vals.get(t, np.nan) for t in tiers]
+        ax.bar(xs, ys, width=w * 0.92, color=color, edgecolor="white", linewidth=1.5, label=label)
+        for x, y in zip(xs, ys):
+            ax.text(x, y + 0.005, f"{y:.3f}", ha="center", va="bottom", fontsize=6.8, color=_INK)
+    for k, (label, v) in enumerate(refs.items()):      # references go in the legend (lines are too close to label)
+        ax.axhline(v, color=_INK_MUTED, lw=1.2, ls=("--", ":")[k % 2], label=f"{label}: {v:.3f}")
+    ax.set_xticks(range(3))
+    ax.set_xticklabels([f"{t} drone's model" for t in tiers], fontsize=8.5, color=_INK)
+    ax.set_ylabel(f"val {title_metric} (450 images)  [MEASURED]", fontsize=8.5, color=_INK_MUTED)
+    ax.set_ylim(0, max(max(v.values()) for _, v in groups) * 1.30)
+    ax.legend(fontsize=7.5, frameon=False, ncol=3, loc="upper left")
+    _style(ax)
+    ax.set_title(f"Validation {title_metric} per run and tier, with untrained and chance-level references",
+                 fontsize=10, color=_INK, loc="left")
     fig.tight_layout()
     return _save(fig, output_path)

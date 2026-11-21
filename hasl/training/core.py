@@ -67,6 +67,19 @@ class ServerCore:
             i["version_after"] = self.version
         return [x.grad.detach() for x in grads], infos
 
+    def sync_update_per_batch(self, batches):
+        """Barrier kept, but ONE optimizer step PER drone batch in the given (fixed) order: the fair
+        control for the step-count confound (same number of server steps as async). Within a round the
+        k-th batch sees k updates made after its drone's version, so tau = 0, 1, 2 (MEASURED); alpha = 1."""
+        if self.gamma != 0:
+            raise ValueError("sync per-batch steps use gamma = 0 (alpha = 1)")
+        grads, infos = [], []
+        for x, y, cut, seen in batches:
+            g, info = self.async_update(x, y, cut, seen)
+            grads.append(g)
+            infos.append(info)
+        return grads, infos
+
 
 # ============================================================================ MODELED timeline
 def _pick(seq, k, key):

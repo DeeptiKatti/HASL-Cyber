@@ -246,6 +246,20 @@ training images** (1,920: async 240 steps of 8, sync 80 rounds × 3 drones × 8)
 | `outputs/logs/training_summary.csv` | one run | `time_to_images_s_MEASURED` vs `time_to_images_s_MODELED`, `server_steps`, `startup_s`, `final_loss_mean_last20`, `tau_mean/max`, `updates_per_drone_MEASURED` / `_MODELED` |
 | `outputs/logs/tier_benchmark.csv` | tier × thread setting × workload | `median/q1/q3/iqr/min/max_s` of 20 timed repeats after 1 warm-up, one tier at a time, nothing else running. `infer_b1` = drone inference half, batch 1; `train_b8` = drone training step (frozen prefix + its block forward, backward, AdamW step), batch 8. `thread_limited` True = tier's `torch_threads` (**emulated hardware**), False = all 8 threads |
 
+**Follow-up runs and reference rows (added after Phase 4).**
+* `run_id` ending `_sync240` = **fair control for the step-count confound**: the sync barrier is kept, but the server
+  makes **one optimizer step per drone batch** in a fixed order (Drone_1, Drone_5, Drone_15), i.e. 240 steps for
+  1,920 images like async. Its τ is MEASURED like async: within a round the k-th batch follows k updates, and from the
+  second round on every drone has missed the other two drones' steps, so τ is mostly 2. α = 1 (γ = 0).
+  `python -m experiments.run_training --mode sync --sync-per-drone-steps`
+* `eval_results.csv` rows with `mode = reference` (evaluation only, same 450 val images; `python -m experiments.run_training --reference`):
+  * `reference_untrained`: pretrained ViT-B/16 + the new seeded 16-class head, **no training**. Nothing tier-specific is
+    trained, so the model is identical for every tier: evaluated once and written once per tier.
+  * `reference_prevalence`: every image gets the same score vector = class frequencies in the 1,800-image training
+    subset (**chance level**; the AP of a constant score equals the class's positive rate). Its F1 is 0 because no
+    class reaches frequency 0.5, so nothing crosses the threshold.
+* Figure `outputs/figures/phase4_eval_comparison.png`: val mAP per run and tier, with the two references as lines.
+
 Checkpoints (server trainable parts, each drone's block): `checkpoints/phase4/<run_id>_*.pt` (gitignored).
 Raw per-process dumps (node records, per-batch rows, merged battery state): `outputs/runs/<run_id>/` (gitignored).
 

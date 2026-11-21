@@ -108,7 +108,7 @@ def _launch(args, prefix, ready_evt, procs):
     return p
 
 
-def execute_run(cfg, prep, mode, gamma, n_images, tag):
+def execute_run(cfg, prep, mode, gamma, n_images, tag, sync_steps="one"):
     t = cfg["training"]
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S") + f"_{tag}"
     out_dir = os.path.join(cfg["paths"]["outputs"], "runs", run_id)
@@ -118,11 +118,11 @@ def execute_run(cfg, prep, mode, gamma, n_images, tag):
     B, nd = t["batch_size"], len(prep["drones"])
     spec = {"run_id": run_id, "mode": mode, "gamma": gamma, "n_drones": prep["n_drones"], "drones": prep["drones"],
             "relay_names": prep["relay_names"], "out_dir": out_dir, "ckpt_dir": ckpt_dir,
-            "n_updates": n_images // B, "n_rounds": n_images // (B * nd)}
+            "n_updates": n_images // B, "n_rounds": n_images // (B * nd), "sync_steps": sync_steps}
     spec_path = os.path.join(out_dir, "spec.json")
     with open(spec_path, "w", encoding="utf-8") as f:
         json.dump(spec, f)
-    print(f"\n=== RUN {run_id}: {mode}" + (f", gamma {gamma}" if mode == "async" else "") +
+    print(f"\n=== RUN {run_id}: {mode}" + (f", gamma {gamma}" if mode == "async" else f", {sync_steps} step(s) per round") +
           f", {n_images} images ({spec['n_updates'] if mode == 'async' else spec['n_rounds']} "
           f"{'updates' if mode == 'async' else 'rounds'}) ===", flush=True)
 
@@ -302,6 +302,46 @@ def eval_speed(cfg, prep, n=32):
     return (time.perf_counter() - t0) / n
 
 
+def reference_eval(cfg, prep):
+    """Reference rows on the same val images (evaluation only):
+    * untrained : pretrained ViT-B/16 + the new seeded 16-class head, NO training. Nothing tier-specific is
+                  trained, so the model is IDENTICAL for every tier: evaluated once, one row per tier.
+    * prevalence: every image gets the same scores = class frequencies in the 1,800-image training subset
+                  (chance level: the AP of a constant score equals the class's positive rate)."""
+    import torch
+    from hasl.training.metrics import multilabel_metrics
+    from hasl.training.model_parts import base_model
+    t = cfg["training"]
+    X = np.stack([load_uint8(p) for p, _, _ in prep["val"]])
+    Y = np.stack([read_multihot(lab) for _, lab, _ in prep["val"]])
+    R = np.array([is_resized(n) for _, _, n in prep["val"]])
+    m = base_model(cfg, fresh_copy=True).eval()
+    t0 = time.perf_counter()
+    with torch.no_grad():
+        S_untrained = np.concatenate([torch.sigmoid(m(to_tensor_batch(X[i:i + t["eval_batch"]]))).numpy()
+                                      for i in range(0, len(X), t["eval_batch"])])
+    dt = time.perf_counter() - t0
+    train = [x for d in prep["drones"] for x in d["shard"]]
+    prev = np.stack([read_multihot(lab) for _, lab, _ in train]).mean(axis=0)
+    S_prev = np.tile(prev, (len(Y), 1))
+    out = []
+    for name, S, secs in (("reference_untrained", S_untrained, dt), ("reference_prevalence", S_prev, 0.0)):
+        for d in prep["drones"]:
+            for subset, mask in (("all", np.ones(len(Y), bool)), ("tiles", ~R), ("resized", R)):
+                met = multilabel_metrics(Y[mask], S[mask], t["threshold"])
+                row = {"run_id": name, "mode": "reference", "gamma": "", "drone": d["name"], "tier": d["tier"],
+                       "cut": d["cut"], "subset": subset, "n_images": int(mask.sum()), "images_seen_train": 0,
+                       "wall_clock_s_MEASURED": f"{secs:.2f}", "micro_f1_MEASURED": f"{met['micro_f1']:.4f}",
+                       "macro_f1_MEASURED": f"{met['macro_f1']:.4f}", "mAP_MEASURED": f"{met['mAP']:.4f}",
+                       "classes_excluded": ";".join(CLASSES[c] for c in met["excluded"])}
+                for c, cname in enumerate(CLASSES):
+                    row[f"ap_{cname}_MEASURED"] = f"{met['ap'][c]:.4f}" if c in met["ap"] else ""
+                out.append(row)
+        a = [r for r in out if r["run_id"] == name and r["subset"] == "all"][0]
+        print(f"  {name}: micro-F1 {a['micro_f1_MEASURED']}, macro-F1 {a['macro_f1_MEASURED']}, mAP {a['mAP_MEASURED']}")
+    print("  training-subset class frequencies:", {CLASSES[c]: round(float(v), 3) for c, v in enumerate(prev)})
+    return out
+
 # ============================================================================ output helpers
 def append_csv(path, cols, rows):
     new = not os.path.exists(path)
@@ -358,6 +398,9 @@ def main(argv=None):
     ap.add_argument("--pilot", action="store_true")
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--no-eval", action="store_true")
+    ap.add_argument("--sync-per-drone-steps", action="store_true",
+                    help="sync barrier but one server step per drone batch (fair step-count control)")
+    ap.add_argument("--reference", action="store_true", help="only write the untrained / prevalence eval rows")
     a = ap.parse_args(argv)
     cfg = load_config()
     ensure_output_dirs(cfg)
@@ -366,6 +409,11 @@ def main(argv=None):
     print("Training drones: " + "; ".join(f"{d['name']} {d['tier']} cut {d['cut']} {d['threads']} thr route "
                                           f"{'->'.join(d['route'])}" for d in prep["drones"]), flush=True)
     n_img = t["images_per_run"]
+
+    if a.reference:
+        rows = reference_eval(cfg, prep)
+        append_csv(os.path.join(cfg["paths"]["logs"], "eval_results.csv"), EVAL_COLUMNS, rows)
+        return 0
 
     if a.pilot or a.all:
         pilot_imgs = t["pilot_updates"] * t["batch_size"]
@@ -390,10 +438,12 @@ def main(argv=None):
             print("STOP: predicted total exceeds the time limit. Propose a smaller budget before running.")
             return 3
 
+    steps = "per_drone" if a.sync_per_drone_steps else "one"
+    single_tag = (f"async_g{a.gamma:g}" if a.mode == "async" else ("sync240" if steps == "per_drone" else "sync"))
     plan = [("sync", 0.0, "sync"), ("async", 0.0, "async_g0"), ("async", 1.0, "async_g1")] if a.all else \
-           [(a.mode, a.gamma, f"{a.mode}" + (f"_g{a.gamma:g}" if a.mode == "async" else ""))]
+           [(a.mode, a.gamma, single_tag)]
     for mode, gamma, tag in plan:
-        run = execute_run(cfg, prep, mode, gamma, n_img, tag)
+        run = execute_run(cfg, prep, mode, gamma, n_img, tag, sync_steps=steps if mode == "sync" else "one")
         finish_run(cfg, prep, run, do_eval=not a.no_eval)
     if a.all:
         from experiments.phase4_figures import make_all

@@ -95,11 +95,14 @@ def main(spec_path):
             t_ready = time.time()
             batch = [(*tensors(got[n][1], got[n][2]), got[n][1]["cut"], got[n][1]["version_seen"]) for n in order]
             t0 = time.perf_counter()
-            grads, infos = core.sync_update(batch)
+            if spec.get("sync_steps") == "per_drone":      # fair control: one step per drone batch
+                grads, infos = core.sync_update_per_batch(batch)
+            else:                                           # classic sync: one step per round
+                grads, infos = core.sync_update(batch)
             t_srv = time.perf_counter() - t0
             for n, g, info in zip(order, grads, infos):
                 t_arr, h, p_in = got[n]
-                nb = reply(h, "grad", g.numpy(), {"version": core.version, "tau": info["tau"], "alpha": 1.0})
+                nb = reply(h, "grad", g.numpy(), {"version": info["version_after"], "tau": info["tau"], "alpha": 1.0})
                 rows.append({**info, "smashed_bytes": len(p_in), "grad_bytes": nb, "update_idx": len(rows), "round": r, "drone": n, "tier": h["tier"], "cut": h["cut"],
                              "batch_idx": h["batch_idx"], "msg_fwd": h["msg_id"], "msg_back": h["msg_id"] + 1,
                              "t_arrival": t_arr, "t_begin": t_ready, "t_server_s": t_srv, "t_reply_sent": time.time(),

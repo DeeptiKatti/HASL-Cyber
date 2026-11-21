@@ -190,3 +190,37 @@ def test_gradient_message_reaches_drone_without_ack(cfg, monkeypatch):
     assert links == [(BS, "Drone_2"), ("Drone_2", "Drone_1")]                 # no ACK sent back
     assert nodes["Drone_1"].records[7]["role"] == "dest"
     assert nodes["Drone_2"].records[7]["retransmissions"] > 0
+
+
+# =============================================================================== Phase 4 follow-up
+def test_sync_per_batch_steps_equal_sequential_async_updates():
+    batches = [(torch.randn(2, 2, 3), (torch.rand(2, 3) < 0.5).float(), 1, 0) for _ in range(3)]
+    c1, n1 = _tiny_core(0.0, lr=0.5)
+    c2, n2 = _tiny_core(0.0, lr=0.5)
+    g1, i1 = c1.sync_update_per_batch(batches)
+    g2 = [c2.async_update(x, y, cut, seen)[0] for x, y, cut, seen in batches]
+    assert c1.version == 3 and [i["tau"] for i in i1] == [0, 1, 2]
+    assert [i["version_after"] for i in i1] == [1, 2, 3]
+    for a, b in zip(g1, g2):
+        assert torch.allclose(a, b)
+    for a, b in zip(n1.parameters(), n2.parameters()):
+        assert torch.allclose(a, b)
+    c3, _ = _tiny_core(1.0)
+    with pytest.raises(ValueError):
+        c3.sync_update_per_batch(batches)
+
+
+def test_prevalence_baseline_ap_equals_positive_rate():
+    rng = np.random.default_rng(0)
+    y = (rng.random((200, 3)) < [0.1, 0.4, 0.7]).astype(int)
+    s = np.tile([0.1, 0.4, 0.7], (200, 1))
+    m = multilabel_metrics(y, s, 0.5)
+    for c in range(3):
+        assert m["ap"][c] == pytest.approx(y[:, c].mean())
+
+
+def test_run_tags():
+    from experiments.phase4_figures import tag_of
+    assert tag_of("20261121_184503_sync") == "sync"
+    assert tag_of("20261121_191739_async_g0") == "async_g0"
+    assert tag_of("20261122_101010_sync240") == "sync240"
