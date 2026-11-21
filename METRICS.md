@@ -260,6 +260,34 @@ training images** (1,920: async 240 steps of 8, sync 80 rounds × 3 drones × 8)
     class reaches frequency 0.5, so nothing crosses the threshold.
 * Figure `outputs/figures/phase4_eval_comparison.png`: val mAP per run and tier, with the two references as lines.
 
+**Straggler scenario (item 3; `run_id` ending `_straggler`).** Goal: make ONE drone genuinely slower so that its
+staleness τ, and hence the weighting α, differ between tiers.
+* Setup (`training.straggler.tier: Weak` in the config): the Weak training drone (Drone_1, route Drone_1 → Drone_8 →
+  Base_Station, hops 89.9 m and 188.8 m) **sleeps its own MODELED air delay**, labelled *"emulated air delay (sleep of
+  MODELED value), Drone_1 only"*: 13.036 s after its forward pass, before it sends the smashed data, and again 13.036 s
+  after the gradient arrives, before its backward pass. Value = no-loss estimate of the radio model: per hop
+  ⌈4,841,472 B / 1,486 B⌉ = 3,259 packets × 1,500 B × 8 = 39,108,000 bits / 6 Mbit/s + d / c. (It ignores retransmissions,
+  so it is slightly below that drone's `air_delay_*_s_MODELED` column, which counts the bits actually sent.) The sleep happens
+  **outside** the timed forward / backward, so the MODELED replay (which adds every drone's air delay itself) does not
+  count it twice. Nothing else changes (other drones, routes, threads, data, seeds).
+* `async_g0_straggler`, `async_g1_straggler`: **MEASURED** runs (`python -m experiments.run_training --mode async
+  --gamma {0,1} --straggler`), logged in the same files as the other runs.
+* **Sync under the straggler is NOT run; only its time is MODELED** (`python -m experiments.run_training
+  --sync-straggler-replay`, `run_id` = `<sync-240 run>_straggler_replay`). Under the sync barrier the server processes
+  the batches in a fixed order whatever their arrival times, so **sync's updates, and therefore its accuracy, do not
+  depend on timing**: its accuracy is taken from the sync-240 run. Its time is a replay of the sync-240 run's MEASURED
+  per-round timings (client fwd / bwd, server, loopback transfer) with the straggler's MEASURED mean sleep added to its
+  transfer in both directions (`training_timeline.csv` clock `MODELED_STRAGGLER_CLOCK`, comparable with the async
+  straggler MEASURED clock), plus the usual full `MODELED` clock (air delay for every drone). Calibration: the same replay
+  with zero sleep is compared with sync-240's MEASURED time (printed by the command and reported with the results).
+* `outputs/logs/straggler_summary.csv` (one row per run × tier): `is_straggler`, `updates_MEASURED` (sync replay: blank)
+  / `updates_MODELED`, `tau_mean/median/max_MEASURED`, `alpha_mean/min_MODELED` (α computed from the MEASURED τ),
+  `emulated_air_sleep_s_per_update_MEASURED` (fwd + back actually slept), `time_to_images_s_MEASURED` (sync: blank),
+  `time_to_images_s_MODELED`, `time_to_images_s_MODELED_STRAGGLER_CLOCK` (sync replay only), `micro_f1 / macro_f1 /
+  mAP_MEASURED` (val, subset all), `accuracy_from_run` (where the accuracy comes from), `note`.
+* Figures: `phase4_straggler_staleness.png` (τ per tier), `phase4_straggler_images_vs_time.png` (left: async
+  MEASURED, sync MODELED replay dashed; right: full MODELED), `phase4_straggler_eval.png` (val mAP per tier).
+
 Checkpoints (server trainable parts, each drone's block): `checkpoints/phase4/<run_id>_*.pt` (gitignored).
 Raw per-process dumps (node records, per-batch rows, merged battery state): `outputs/runs/<run_id>/` (gitignored).
 
@@ -267,7 +295,7 @@ Raw per-process dumps (node records, per-batch rows, merged battery state): `out
 All processes share one 8-core CPU, so concurrency is real but not three independent drone CPUs. With the per-tier thread
 limits the three tiers' drone compute is about equal (fewer blocks but fewer threads); the block count is the real
 heterogeneity (it moves work to the Base Station). The air delay is **not** slept during training; it only enters the
-MODELED timeline.
+MODELED timeline. The one exception is the straggler scenario above, where only the straggler drone sleeps it (labelled).
 
 ## 3. Legacy file: `outputs/logs/mission_log_july.csv`
 

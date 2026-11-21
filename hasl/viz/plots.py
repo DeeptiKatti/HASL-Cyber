@@ -324,7 +324,7 @@ def plot_training_loss(runs, output_path, window=10):
     return _save(fig, output_path)
 
 
-def plot_staleness(runs, output_path):
+def plot_staleness(runs, output_path, suptitle="Staleness distribution per tier (asynchronous runs)"):
     """runs: list of (label, rows) for ASYNC runs. Histogram of measured tau per tier (grouped bars)."""
     fig, axes = plt.subplots(1, len(runs), figsize=(5.2 * len(runs), 3.6), sharey=True)
     axes = np.atleast_1d(axes)
@@ -345,21 +345,23 @@ def plot_staleness(runs, output_path):
         ax.legend(fontsize=7.5, frameon=False)
         _style(ax)
     axes[0].set_ylabel("fraction of that drone's updates", fontsize=8.5, color=_INK_MUTED)
-    fig.suptitle("Staleness distribution per tier (asynchronous runs)", fontsize=10.5, color=_INK)
+    fig.suptitle(suptitle, fontsize=10.5, color=_INK)
     fig.tight_layout()
     return _save(fig, output_path)
 
 
-def plot_images_vs_time(curves, output_path):
-    """curves: list of (label, measured [(images, t)], modeled [(images, t)]). Two panels, same y axis."""
+def plot_images_vs_time(curves, output_path, titles=None, suptitle=None, dashed_left=()):
+    """curves: list of (label, measured [(images, t)], modeled [(images, t)]). Two panels, same y axis.
+    dashed_left: labels whose LEFT-panel curve is not measured (drawn dashed; the label must say so)."""
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.0), sharey=True)
-    for ax, idx, title in zip(axes, (1, 2), ("MEASURED wall-clock (one laptop, loopback network)",
-                                              "MODELED timeline (measured compute + modeled 6 Mbit/s air delay)")):
+    titles = titles or ("MEASURED wall-clock (one laptop, loopback network)",
+                        "MODELED timeline (measured compute + modeled 6 Mbit/s air delay)")
+    for ax, idx, title in zip(axes, (1, 2), titles):
         for j, ((label, *series), color) in enumerate(zip(curves, _SERIES)):
             pts = series[idx - 1]
             t = [p[1] / 60 for p in pts]
             n = [p[0] for p in pts]
-            ax.plot(t, n, color=color, lw=2, label=label)
+            ax.plot(t, n, color=color, lw=2, label=label, ls="--" if (idx == 1 and label in dashed_left) else "-")
             ax.plot([t[-1]], [n[-1]], "o", color=color, ms=5, mec="white", mew=1.2)
             # finish times stacked bottom-right so they never overlap
             ax.text(0.98, 0.06 + 0.08 * (len(curves) - 1 - j), f"{label}: {n[-1]} images at {t[-1]:.1f} min",
@@ -370,12 +372,13 @@ def plot_images_vs_time(curves, output_path):
         _style(ax)
     axes[0].set_ylabel("training images processed by the server", fontsize=8.5, color=_INK_MUTED)
     axes[0].legend(fontsize=8, frameon=False, loc="upper left")
-    fig.suptitle("Synchronous vs asynchronous split learning: images processed over time", fontsize=10.5, color=_INK)
+    fig.suptitle(suptitle or "Synchronous vs asynchronous split learning: images processed over time",
+                 fontsize=10.5, color=_INK)
     fig.tight_layout()
     return _save(fig, output_path)
 
 
-def plot_eval_comparison(groups, refs, output_path, metric="mAP_MEASURED", title_metric="mAP"):
+def plot_eval_comparison(groups, refs, output_path, metric="mAP_MEASURED", title_metric="mAP", title=None):
     """groups: list of (run label, {tier: value}); refs: {reference label: value} drawn as horizontal lines."""
     tiers = ["Weak", "Medium", "Strong"]
     fig, ax = plt.subplots(figsize=(9.5, 4.2))
@@ -395,7 +398,7 @@ def plot_eval_comparison(groups, refs, output_path, metric="mAP_MEASURED", title
     ax.set_ylim(0, max(max(v.values()) for _, v in groups) * 1.30)
     ax.legend(fontsize=7.5, frameon=False, ncol=3, loc="upper left")
     _style(ax)
-    ax.set_title(f"Validation {title_metric} per run and tier, with untrained and chance-level references",
+    ax.set_title(title or f"Validation {title_metric} per run and tier, with untrained and chance-level references",
                  fontsize=10, color=_INK, loc="left")
     fig.tight_layout()
     return _save(fig, output_path)

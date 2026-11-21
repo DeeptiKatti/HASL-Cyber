@@ -224,3 +224,51 @@ def test_run_tags():
     assert tag_of("20261121_184503_sync") == "sync"
     assert tag_of("20261121_191739_async_g0") == "async_g0"
     assert tag_of("20261122_101010_sync240") == "sync240"
+
+
+# =============================================================================== straggler scenario (item 3)
+def test_straggler_sleep_is_modeled_air_delay_of_its_route(cfg):
+    from experiments.run_training import straggler_spec
+    from hasl.network.channel import air_delay_s
+    prep = {"drones": [{"name": "Drone_1", "tier": "Weak", "hops": [150.0, 120.0]},
+                       {"name": "Drone_2", "tier": "Medium", "hops": [100.0]}]}
+    s = straggler_spec(cfg, prep)
+    nbytes = 8 * 197 * 768 * 4
+    bits = P.n_packets(nbytes, 1500) * 1500 * 8
+    assert s["drone"] == "Drone_1" and s["payload_bytes"] == nbytes == 4_841_472
+    want = air_delay_s(bits, 150.0, 6e6) + air_delay_s(bits, 120.0, 6e6)
+    assert s["sleep_fwd_s"] == pytest.approx(want) == pytest.approx(s["sleep_back_s"])
+    assert 12.0 < want < 14.0                                                   # 2 hops x ~6.5 s
+    assert "emulated air delay" in s["label"]
+
+
+def test_sync_straggler_replay_adds_sleep_only_to_the_straggler(cfg, tmp_path):
+    import csv as _csv
+    from experiments.run_training import TRAIN_COLUMNS, sync_straggler_replay
+    rows = []
+    for rd in range(2):
+        for n, fwd in (("Drone_1", 1.0), ("Drone_2", 0.5)):
+            r = {c: "" for c in TRAIN_COLUMNS}
+            r.update(run_id="X_sync240", round=rd, drone=n, tier="Weak" if n == "Drone_1" else "Medium",
+                     t_client_fwd_s_MEASURED=fwd, t_client_bwd_s_MEASURED=1.0, t_server_s_MEASURED=2.0,
+                     t_smashed_transfer_s_MEASURED=0.1, t_grad_transfer_s_MEASURED=0.1,
+                     air_delay_fwd_s_MODELED=5.0, air_delay_back_s_MODELED=5.0, tau_MEASURED=0,
+                     wall_clock_s_MEASURED=8.4 * (rd + 1))
+            rows.append(r)
+    with open(tmp_path / "training_log.csv", "w", newline="") as f:
+        w = _csv.DictWriter(f, fieldnames=TRAIN_COLUMNS)
+        w.writeheader()
+        w.writerows(rows)
+    rep = sync_straggler_replay(cfg, str(tmp_path), "X_sync240", "Drone_1", 3.0, 3.0)
+    # zero sleep: round = 1.0 + 0.1 + 2.0 = 3.1, next start 3.1 + 0.1 + 1.0 -> 4.2 + 1.1 + 2 = 7.3
+    assert rep["calibration"] == pytest.approx(7.3)
+    # sleep 3 s each way on Drone_1 only: 1+0.1+3 +2 = 6.1; then 6.1+3.1+1 = 10.2 +4.1 +2 = 16.3
+    assert rep["clock"] == pytest.approx([6.1, 16.3])
+    assert rep["modeled"] == pytest.approx([8.0, 8.0 + 6.0 + 6.0 + 2.0])
+    assert rep["measured"] == pytest.approx(16.8)
+
+
+def test_straggler_run_tag_is_not_a_main_comparison_tag():
+    from experiments.phase4_figures import TAGS, tag_of
+    assert tag_of("20261121_220000_async_g1_straggler") == "async_g1_straggler"
+    assert "async_g1_straggler" not in TAGS

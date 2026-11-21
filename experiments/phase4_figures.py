@@ -72,6 +72,58 @@ def make_all(cfg=None):
     bench = _read(os.path.join(logs, "tier_benchmark.csv"))
     if bench:
         out.append(plot_tier_benchmark(bench, os.path.join(figs, "phase4_tier_benchmark.png")))
+    out += make_straggler(cfg)
+    return out
+
+
+STRAGGLER_TAGS = ["async_g0_straggler", "async_g1_straggler"]
+STRAGGLER_LABELS = {"async_g0_straggler": "async gamma=0, straggler", "async_g1_straggler": "async gamma=1, straggler"}
+SYNC_REPLAY_LABEL = "sync 240 steps (time MODELED replay)"
+
+
+def make_straggler(cfg):
+    """Item 3 figures: the Weak drone sleeps its MODELED air delay (async runs MEASURED; sync = MODELED replay)."""
+    logs, figs = cfg["paths"]["logs"], cfg["paths"]["figures"]
+    runs = {}
+    for r in _read(os.path.join(logs, "training_summary.csv")):
+        if tag_of(r["run_id"]) in STRAGGLER_TAGS:
+            runs[tag_of(r["run_id"])] = r["run_id"]
+    order = [k for k in STRAGGLER_TAGS if k in runs]
+    if not order:
+        return []
+    out = []
+    train = _read(os.path.join(logs, "training_log.csv"))
+    out.append(plot_staleness([(STRAGGLER_LABELS[k], [r for r in train if r["run_id"] == runs[k]]) for k in order],
+                              os.path.join(figs, "phase4_straggler_staleness.png"),
+                              suptitle="Staleness per tier when the Weak drone is a straggler "
+                                       "(emulated air delay = sleep of MODELED value, Weak drone only)"))
+    tl = _read(os.path.join(logs, "training_timeline.csv"))
+    pts = lambda rid, c: [(int(r["images_seen"]), float(r["t_s"])) for r in tl if r["run_id"] == rid and r["clock"] == c]  # noqa: E731
+    curves = [(STRAGGLER_LABELS[k], pts(runs[k], "MEASURED"), pts(runs[k], "MODELED")) for k in order]
+    rep = sorted({r["run_id"] for r in tl if r["run_id"].endswith("_sync240_straggler_replay")})
+    if rep:
+        curves.append((SYNC_REPLAY_LABEL, pts(rep[-1], "MODELED_STRAGGLER_CLOCK"), pts(rep[-1], "MODELED")))
+    out.append(plot_images_vs_time(
+        curves, os.path.join(figs, "phase4_straggler_images_vs_time.png"),
+        titles=("Straggler clock: async MEASURED; sync MODELED replay (dashed)",
+                "MODELED timeline (measured compute + modeled 6 Mbit/s air delay)"),
+        suptitle="Weak drone as straggler: images processed over time", dashed_left=(SYNC_REPLAY_LABEL,)))
+    ev = [r for r in _read(os.path.join(logs, "eval_results.csv")) if r["subset"] == "all"]
+    groups = []
+    sync240 = latest_runs(logs).get("sync240")
+    if sync240:
+        groups.append(("sync 240 steps (accuracy unaffected by timing)",
+                       {r["tier"]: float(r["mAP_MEASURED"]) for r in ev if r["run_id"] == sync240}))
+    groups += [(STRAGGLER_LABELS[k], {r["tier"]: float(r["mAP_MEASURED"]) for r in ev if r["run_id"] == runs[k]})
+               for k in order]
+    refs = {}
+    for rid, lab in (("reference_untrained", "untrained head"), ("reference_prevalence", "chance (class prevalence)")):
+        vals = [float(r["mAP_MEASURED"]) for r in ev if r["run_id"] == rid]
+        if vals:
+            refs[lab] = vals[-1]
+    if all(g[1] for g in groups):
+        out.append(plot_eval_comparison(groups, refs, os.path.join(figs, "phase4_straggler_eval.png"),
+                                        title="Validation mAP per tier with the Weak drone as straggler"))
     return out
 
 

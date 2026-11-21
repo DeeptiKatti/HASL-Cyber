@@ -12,6 +12,10 @@ Usage:
     python -m experiments.run_training --mode sync
     python -m experiments.run_training --mode async --gamma 1
     python -m experiments.run_training --all                # pilot -> (if < time_limit_h) 3 runs + eval + figures
+    python -m experiments.run_training --mode sync --sync-per-drone-steps   # sync-240 fair control
+    python -m experiments.run_training --reference          # untrained / chance-level eval rows
+    python -m experiments.run_training --mode async --gamma 1 --straggler   # Weak drone sleeps its MODELED air delay
+    python -m experiments.run_training --sync-straggler-replay              # sync under the straggler: time MODELED
 """
 
 import argparse
@@ -108,7 +112,26 @@ def _launch(args, prefix, ready_evt, procs):
     return p
 
 
-def execute_run(cfg, prep, mode, gamma, n_images, tag, sync_steps="one"):
+SMASHED_FLOATS_PER_IMAGE = 197 * 768    # ViT-B/16 at 224 px: 196 patches + CLS token, 768 dims (float32)
+
+
+def straggler_spec(cfg, prep):
+    """The straggler (training.straggler.tier) sleeps its own MODELED air delay for ONE batch message along
+    its PSO route, no-loss estimate: sum over hops of (packets x packet_size x 8 bits) / bitrate + d / c.
+    The gradient message back has the same size, so the same value is used after the gradient arrives."""
+    from hasl.network.protocol import n_packets
+    tier = cfg["training"]["straggler"]["tier"]
+    d = next(x for x in prep["drones"] if x["tier"] == tier)
+    psize = cfg["network"]["packet_size_bytes"]
+    nbytes = cfg["training"]["batch_size"] * SMASHED_FLOATS_PER_IMAGE * 4
+    bits = n_packets(nbytes, psize) * psize * 8
+    per_hop = [air_delay_s(bits, h, cfg["radio"]["bitrate_bps"]) for h in d["hops"]]
+    return {"drone": d["name"], "tier": tier, "payload_bytes": nbytes, "bits_per_hop": bits,
+            "hops_m": d["hops"], "sleep_fwd_s": sum(per_hop), "sleep_back_s": sum(per_hop),
+            "label": "emulated air delay (sleep of MODELED value), " + d["name"] + " only"}
+
+
+def execute_run(cfg, prep, mode, gamma, n_images, tag, sync_steps="one", straggler=None):
     t = cfg["training"]
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S") + f"_{tag}"
     out_dir = os.path.join(cfg["paths"]["outputs"], "runs", run_id)
@@ -118,7 +141,8 @@ def execute_run(cfg, prep, mode, gamma, n_images, tag, sync_steps="one"):
     B, nd = t["batch_size"], len(prep["drones"])
     spec = {"run_id": run_id, "mode": mode, "gamma": gamma, "n_drones": prep["n_drones"], "drones": prep["drones"],
             "relay_names": prep["relay_names"], "out_dir": out_dir, "ckpt_dir": ckpt_dir,
-            "n_updates": n_images // B, "n_rounds": n_images // (B * nd), "sync_steps": sync_steps}
+            "n_updates": n_images // B, "n_rounds": n_images // (B * nd), "sync_steps": sync_steps,
+            "straggler": straggler}
     spec_path = os.path.join(out_dir, "spec.json")
     with open(spec_path, "w", encoding="utf-8") as f:
         json.dump(spec, f)
@@ -342,6 +366,130 @@ def reference_eval(cfg, prep):
     print("  training-subset class frequencies:", {CLASSES[c]: round(float(v), 3) for c, v in enumerate(prev)})
     return out
 
+# ============================================================================ straggler scenario (item 3)
+STRAGGLER_COLUMNS = [
+    "run_id", "mode", "gamma", "drone", "tier", "is_straggler", "updates_MEASURED", "updates_MODELED",
+    "tau_mean_MEASURED", "tau_median_MEASURED", "tau_max_MEASURED", "alpha_mean_MODELED", "alpha_min_MODELED",
+    "emulated_air_sleep_s_per_update_MEASURED", "time_to_images_s_MEASURED", "time_to_images_s_MODELED",
+    "time_to_images_s_MODELED_STRAGGLER_CLOCK", "micro_f1_MEASURED", "macro_f1_MEASURED", "mAP_MEASURED",
+    "accuracy_from_run", "note"]
+
+
+def _tier_rows(rows, n):
+    return [r for r in rows if r["drone"] == n]
+
+
+def straggler_async_rows(cfg, run, rows, summary, evals):
+    """Per-tier table for one measured async straggler run."""
+    spec, strag = run["spec"], run["spec"]["straggler"]
+    upd_mod = json.loads(summary["updates_per_drone_MODELED"])
+    out = []
+    for d in spec["drones"]:
+        n, mine = d["name"], _tier_rows(rows, d["name"])
+        taus, alphas = [int(r["tau_MEASURED"]) for r in mine], [float(r["alpha_MODELED"]) for r in mine]
+        dr = run["drones"][n]["rows"]
+        sleep = statistics.mean(r.get("sleep_fwd_s", 0) + r.get("sleep_back_s", 0) for r in dr) if dr else 0.0
+        ev = next(e for e in evals if e["drone"] == n and e["subset"] == "all")
+        out.append({"run_id": spec["run_id"], "mode": "async", "gamma": spec["gamma"], "drone": n, "tier": d["tier"],
+                    "is_straggler": n == strag["drone"], "updates_MEASURED": len(mine), "updates_MODELED": upd_mod[n],
+                    "tau_mean_MEASURED": f"{statistics.mean(taus):.3f}", "tau_median_MEASURED": statistics.median(taus),
+                    "tau_max_MEASURED": max(taus), "alpha_mean_MODELED": f"{statistics.mean(alphas):.4f}",
+                    "alpha_min_MODELED": f"{min(alphas):.4f}", "emulated_air_sleep_s_per_update_MEASURED": f"{sleep:.3f}",
+                    "time_to_images_s_MEASURED": summary["time_to_images_s_MEASURED"],
+                    "time_to_images_s_MODELED": summary["time_to_images_s_MODELED"],
+                    "time_to_images_s_MODELED_STRAGGLER_CLOCK": "",
+                    "micro_f1_MEASURED": ev["micro_f1_MEASURED"], "macro_f1_MEASURED": ev["macro_f1_MEASURED"],
+                    "mAP_MEASURED": ev["mAP_MEASURED"], "accuracy_from_run": spec["run_id"],
+                    "note": strag["label"] if n == strag["drone"] else "no sleep"})
+    return out
+
+
+def sync_straggler_replay(cfg, logs, sync_run, strag_drone, sleep_fwd, sleep_back):
+    """MODELED replay of sync under the straggler, from the MEASURED per-round timings of the sync-240 run.
+    Sync's updates (and hence its accuracy) do not depend on timing - the barrier fixes the order - so only
+    the time is modeled. Two clocks:
+      MODELED_STRAGGLER_CLOCK : measured fwd / bwd / server / loopback transfer of sync-240, plus the straggler's
+                                MEASURED emulated-air sleep (comparable with the async straggler MEASURED clock)
+      MODELED                 : measured compute + MODELED air delay for every drone (as all other runs)
+    Also returns the calibration: the straggler-clock replay with zero sleep vs sync-240's MEASURED time."""
+    rows = [r for r in _read_csv(os.path.join(logs, "training_log.csv")) if r["run_id"] == sync_run]
+    if not rows:
+        raise RuntimeError(f"no training_log rows for {sync_run}")
+
+    def rounds(kind, sf, sb):
+        out = {}
+        for r in rows:
+            rd = out.setdefault(int(r["round"]), {"server": float(r["t_server_s_MEASURED"]), "drones": {}})
+            if kind == "clock":
+                af, ab = float(r["t_smashed_transfer_s_MEASURED"]), float(r["t_grad_transfer_s_MEASURED"])
+                if r["drone"] == strag_drone:
+                    af, ab = af + sf, ab + sb
+            else:
+                af, ab = float(r["air_delay_fwd_s_MODELED"]), float(r["air_delay_back_s_MODELED"])
+            rd["drones"][r["drone"]] = {"fwd": float(r["t_client_fwd_s_MEASURED"]), "bwd": float(r["t_client_bwd_s_MEASURED"]),
+                                        "air_fwd": af, "air_back": ab}
+        return [out[k] for k in sorted(out)]
+
+    clock = replay_sync(rounds("clock", sleep_fwd, sleep_back))
+    calib = replay_sync(rounds("clock", 0.0, 0.0))
+    full = replay_sync(rounds("model", 0, 0))
+    meas = max(float(r["wall_clock_s_MEASURED"]) for r in rows)
+    return {"rows": rows, "clock": clock, "calibration": calib[-1], "measured": meas, "modeled": full}
+
+
+def _read_csv(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def run_sync_straggler_replay(cfg):
+    """Reads the latest sync240 run and the latest async straggler runs from the logs; writes the sync replay
+    timeline and its per-tier rows to straggler_summary.csv."""
+    logs, B = cfg["paths"]["logs"], cfg["training"]["batch_size"]
+    summ = _read_csv(os.path.join(logs, "training_summary.csv"))
+    sync_run = [r["run_id"] for r in summ if r["run_id"].endswith("_sync240")][-1]
+    strag = [r for r in _read_csv(os.path.join(logs, "straggler_summary.csv"))
+             if r["mode"] == "async" and r["is_straggler"] == "True"]
+    if not strag:
+        raise RuntimeError("run the async straggler runs first")
+    sleep = statistics.mean(float(r["emulated_air_sleep_s_per_update_MEASURED"]) for r in strag)
+    drone = strag[-1]["drone"]
+    rep = sync_straggler_replay(cfg, logs, sync_run, drone, sleep / 2, sleep / 2)
+    nd = len({r["drone"] for r in rep["rows"]})
+    run_id = sync_run + "_straggler_replay"
+    tl = []
+    for clock, seq in (("MODELED_STRAGGLER_CLOCK", rep["clock"]), ("MODELED", rep["modeled"])):
+        tl += [{"run_id": run_id, "mode": "sync", "gamma": 0.0, "clock": clock, "step": i,
+                "images_seen": (i + 1) * B * nd, "t_s": f"{t:.3f}"} for i, t in enumerate(seq)]
+    append_csv(os.path.join(logs, "training_timeline.csv"), TIMELINE_COLUMNS, tl)
+    ev = [e for e in _read_csv(os.path.join(logs, "eval_results.csv")) if e["run_id"] == sync_run and e["subset"] == "all"]
+    out = []
+    for n in sorted({r["drone"] for r in rep["rows"]}, key=lambda x: int(x.split("_")[1])):
+        mine = _tier_rows(rep["rows"], n)
+        taus = [int(r["tau_MEASURED"]) for r in mine]
+        e = next(x for x in ev if x["drone"] == n)
+        out.append({"run_id": run_id, "mode": "sync", "gamma": 0.0, "drone": n, "tier": mine[0]["tier"],
+                    "is_straggler": n == drone, "updates_MEASURED": "", "updates_MODELED": len(mine),
+                    "tau_mean_MEASURED": f"{statistics.mean(taus):.3f}", "tau_median_MEASURED": statistics.median(taus),
+                    "tau_max_MEASURED": max(taus), "alpha_mean_MODELED": "1.0000", "alpha_min_MODELED": "1.0000",
+                    "emulated_air_sleep_s_per_update_MEASURED": f"{sleep:.3f}" if n == drone else "0.000",
+                    "time_to_images_s_MEASURED": "", "time_to_images_s_MODELED": f"{rep['modeled'][-1]:.1f}",
+                    "time_to_images_s_MODELED_STRAGGLER_CLOCK": f"{rep['clock'][-1]:.1f}",
+                    "micro_f1_MEASURED": e["micro_f1_MEASURED"], "macro_f1_MEASURED": e["macro_f1_MEASURED"],
+                    "mAP_MEASURED": e["mAP_MEASURED"], "accuracy_from_run": sync_run,
+                    "note": "time MODELED (replay of sync-240 measured timings + straggler sleep); updates and accuracy "
+                            "do not depend on timing under the barrier, so taken from " + sync_run})
+    append_csv(os.path.join(logs, "straggler_summary.csv"), STRAGGLER_COLUMNS, out)
+    print(f"  sync straggler replay from {sync_run}: straggler sleep {sleep:.2f} s per update (MEASURED mean)")
+    print(f"  calibration: replay with zero sleep {rep['calibration']:.1f} s vs sync-240 MEASURED {rep['measured']:.1f} s "
+          f"({100 * (rep['calibration'] / rep['measured'] - 1):+.1f} %)")
+    print(f"  time to {len(rep['clock']) * B * nd} images: straggler clock {rep['clock'][-1]:.1f} s "
+          f"({rep['clock'][-1] / 60:.1f} min), full MODELED {rep['modeled'][-1]:.1f} s ({rep['modeled'][-1] / 60:.1f} min)")
+    return out, rep
+
+
 # ============================================================================ output helpers
 def append_csv(path, cols, rows):
     new = not os.path.exists(path)
@@ -387,7 +535,7 @@ def finish_run(cfg, prep, run, do_eval=True):
     with open(os.path.join(run["spec"]["out_dir"], "swarm_state_merged.json"), "w", encoding="utf-8") as f:
         json.dump(merged, f, indent=1)
     print(f"  summary: {summary}", flush=True)
-    return summary, rows
+    return summary, rows, evals
 
 
 # ============================================================================ main
@@ -401,6 +549,10 @@ def main(argv=None):
     ap.add_argument("--sync-per-drone-steps", action="store_true",
                     help="sync barrier but one server step per drone batch (fair step-count control)")
     ap.add_argument("--reference", action="store_true", help="only write the untrained / prevalence eval rows")
+    ap.add_argument("--straggler", action="store_true",
+                    help="with --mode async: the training.straggler tier's drone sleeps its MODELED air delay")
+    ap.add_argument("--sync-straggler-replay", action="store_true",
+                    help="MODELED sync under the straggler, replayed from the sync-240 run (no training)")
     a = ap.parse_args(argv)
     cfg = load_config()
     ensure_output_dirs(cfg)
@@ -413,6 +565,26 @@ def main(argv=None):
     if a.reference:
         rows = reference_eval(cfg, prep)
         append_csv(os.path.join(cfg["paths"]["logs"], "eval_results.csv"), EVAL_COLUMNS, rows)
+        return 0
+
+    if a.sync_straggler_replay:
+        run_sync_straggler_replay(cfg)
+        return 0
+
+    if a.straggler:
+        if a.mode != "async" or a.no_eval:
+            ap.error("--straggler needs --mode async (and evaluation)")
+        strag = straggler_spec(cfg, prep)
+        print(f"STRAGGLER: {strag['drone']} ({strag['tier']}), hops {[round(h, 1) for h in strag['hops_m']]} m, "
+              f"{strag['payload_bytes']} B -> {strag['bits_per_hop']} bits per hop; sleep {strag['sleep_fwd_s']:.3f} s "
+              f"fwd + {strag['sleep_back_s']:.3f} s back per update [{strag['label']}]", flush=True)
+        run = execute_run(cfg, prep, "async", a.gamma, n_img, f"async_g{a.gamma:g}_straggler", straggler=strag)
+        summary, rows, evals = finish_run(cfg, prep, run)
+        out = straggler_async_rows(cfg, run, rows, summary, evals)
+        append_csv(os.path.join(cfg["paths"]["logs"], "straggler_summary.csv"), STRAGGLER_COLUMNS, out)
+        for r in out:
+            print(f"  {r['drone']} {r['tier']}: updates {r['updates_MEASURED']}, tau mean {r['tau_mean_MEASURED']} "
+                  f"max {r['tau_max_MEASURED']}, alpha mean {r['alpha_mean_MODELED']}, mAP {r['mAP_MEASURED']}", flush=True)
         return 0
 
     if a.pilot or a.all:

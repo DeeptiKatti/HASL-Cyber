@@ -7,6 +7,9 @@ hasl/training/drone_worker.py   - ONE training drone as its own process (Phase 4
     hop by hop) -> wait for the gradient message on the reverse route -> client backward + AdamW step
     (MEASURED) -> next batch. Stops when the Base Station replies "stop".
   * owns its own battery (MODELED energy for compute and radio); dumps everything to JSON at the end.
+  * straggler scenario (spec["straggler"], only for the named drone): sleeps its own MODELED air delay
+    ("emulated air delay") before each smashed send and after each gradient arrival - outside the timed
+    forward / backward, so the MODELED replay (which adds the air delay itself) does not count it twice.
 
     python -m hasl.training.drone_worker <spec.json> <Drone_k>
 """
@@ -60,6 +63,21 @@ def main(spec_path, name):
           f"route {' -> '.join(d['route'])}", flush=True)
     ready_and_wait()
 
+    # straggler scenario: ONLY this drone sleeps its own MODELED air delay (labelled "emulated air delay")
+    strag = spec.get("straggler") or {}
+    sleep_fwd = strag.get("sleep_fwd_s", 0.0) if strag.get("drone") == name else 0.0
+    sleep_back = strag.get("sleep_back_s", 0.0) if strag.get("drone") == name else 0.0
+    if sleep_fwd or sleep_back:
+        print(f"{name} is the STRAGGLER: emulated air delay (sleep of MODELED value) {sleep_fwd:.2f} s before "
+              f"each smashed send, {sleep_back:.2f} s after each gradient arrival", flush=True)
+
+    def emulated_air(seconds):
+        if not seconds:
+            return 0.0
+        t0 = time.perf_counter()
+        time.sleep(seconds)
+        return time.perf_counter() - t0
+
     rng = np.random.default_rng(t["seed"] + 100 + di)
     order, pos, b, version_seen, rows, stop_info = rng.permutation(len(imgs)), 0, 0, 0, [], None
     while True:
@@ -76,13 +94,17 @@ def main(spec_path, name):
         t_fwd = time.perf_counter() - t0
         node.spend(rec_f, compute_energy_j(cpu_w, t_fwd), "compute")
         payload, dname, shape = P.tensor_to_bytes(z.detach().numpy())
+        if sleep_fwd and len(payload) != strag["payload_bytes"]:
+            raise RuntimeError(f"straggler sleep assumed {strag['payload_bytes']} B, message is {len(payload)} B")
         header = P.make_header(mf, name, d["route"], d["cut"], payload, dname, shape, psize, f"{name}_b{b}", d["hops"])
         header.update(kind="smashed", ack=False, labels=y.astype(int).tolist(), version_seen=version_seen,
                       batch_idx=b, drone=name, tier=d["tier"])
+        slept_fwd = emulated_air(sleep_fwd)               # outside the timed compute (no double count)
         t_send = time.time()
         node.originate(header, payload)
         h, gp, rec_g = inbox.get(timeout=t["update_timeout_s"])
         t_grad = time.time()
+        slept_back = emulated_air(sleep_back) if h.get("kind") == "grad" else 0.0
         if h.get("kind") == "stop":
             stop_info = {"batch_idx": b, "msg_fwd": mf, "msg_back": h["msg_id"], "t_start": t_start,
                          "t_fwd_s": t_fwd, "t_stop_received": t_grad}
@@ -98,7 +120,8 @@ def main(spec_path, name):
         node.spend(rec_g, compute_energy_j(cpu_w, t_bwd), "compute")
         rows.append({"drone": name, "batch_idx": b, "msg_fwd": mf, "msg_back": mg, "t_start": t_start,
                      "t_send": t_send, "t_grad_received": t_grad, "t_client_fwd_s": t_fwd, "t_client_bwd_s": t_bwd,
-                     "version_seen_sent": version_seen, "version_after": h["version"]})
+                     "version_seen_sent": version_seen, "version_after": h["version"],
+                     "sleep_fwd_s": slept_fwd, "sleep_back_s": slept_back})
         version_seen = h["version"]
         b += 1
 

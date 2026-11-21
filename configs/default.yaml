@@ -178,6 +178,9 @@ training:                 # Phase 4 (hasl/training/, experiments/run_training.py
   update_timeout_s: 900   # a drone waits at most this long for its gradient
   pilot_updates: 20
   time_limit_h: 2.0       # stop after the pilot if the predicted total is above this
+  straggler:              # Phase 4 follow-up, item 3 (run_training --straggler): ONE drone made slower
+    tier: Weak            # this tier's training drone SLEEPS its own MODELED air delay (no-loss estimate)
+                          # before sending smashed data and after receiving the gradient; others unchanged
 
 benchmark:                # Phase 4 isolated per-tier compute benchmark (experiments/run_tier_benchmark.py)
   repeats: 20
