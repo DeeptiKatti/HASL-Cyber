@@ -18,6 +18,7 @@ Run:
     python -m experiments.run_mission                         # config defaults (15 drones, 5 sources, TCP)
     python -m experiments.run_mission --transport udp
     python -m experiments.run_mission --dtype float16 --packet-size 1024
+    python -m experiments.run_mission --demo --sources 3      # jury demo: logs go to outputs/demo/
 """
 
 import argparse
@@ -194,8 +195,12 @@ def execute_mission(cfg, state, sources, images, run_id, route_mode="pso", paylo
             rec = node.record(msg_id, "source", 0)
             res = {"src": src, "msg_id": msg_id, "image": os.path.basename(path), "error": None}
             try:
-                cut = sched.blocks_for(tier, state.battery_pct(src)) if payload_kind == "smashed" else 0
+                pct = state.battery_pct(src)
+                cut = sched.blocks_for(tier, pct) if payload_kind == "smashed" else 0
                 res["cut"] = cut
+                if payload_kind == "smashed" and pct < sched.threshold and cut != cfg["tiers"][tier]["vit_blocks"]:
+                    print(f"[{src}] battery {pct:.1f}% < {sched.threshold:g}% -> {tier} drops to {cut} blocks",
+                          flush=True)
                 extra = {"payload_kind": payload_kind}
                 t_req = time.time()
                 with compute_lock:                         # emulated hardware: per-tier CPU threads
@@ -359,8 +364,39 @@ def append_rows(path, cols, rows):
         w.writerows(rows)
 
 
+def _pct(frac):
+    """'0.8848' -> '88.48' (the logged fraction, only re-scaled for display); '' -> 'n/a'."""
+    return "n/a" if frac in ("", None) else f"{100 * float(frac):.2f}"
+
+
+def print_summary(rows):
+    """One aligned row per source, from the mission rows exactly as they are written to the CSV."""
+    head = ["source", "tier", "cut", "route", "PDR (%)", "e2e_delay_s_MODELED", "energy_total_J_MODELED",
+            "top1_matches_full_MEASURED"]
+    table, failed = [], []
+    for r in rows:
+        if r["error"] or r["vit_blocks"] == "":
+            failed.append((r["source"], r["tier"], r["error"] or "no ACK from the Base Station"))
+            continue
+        table.append([r["source"], r["tier"], str(r["vit_blocks"]), r["route"],
+                      _pct(r["packet_delivery_ratio_MEASURED"]),
+                      r["e2e_delay_s_MODELED"] or "n/a", r["energy_total_J_MODELED"] or "n/a",
+                      str(r["top1_matches_full_MEASURED"])])
+    w = [max([len(h)] + [len(t[i]) for t in table]) for i, h in enumerate(head)]
+    line = "  ".join("-" * x for x in w)
+    print("\nMISSION SUMMARY")
+    print("  ".join(h.ljust(x) for h, x in zip(head, w)))
+    print(line)
+    for t in table:
+        print("  ".join(v.ljust(x) for v, x in zip(t, w)))
+    for src, tier, err in failed:
+        print(f"{src:<{w[0]}}  {tier:<{w[1]}}  FAILED: {err}")
+    print(line)
+
+
 def run(args):
-    """Phase 3 command line: one mission, K sources, rows appended to mission_log.csv / hop_log.csv."""
+    """Phase 3 command line: one mission, K sources, rows appended to mission_log.csv / hop_log.csv.
+    --demo: the same mission, but the CSVs and swarm_state.json go to outputs/demo/ (outputs/logs/ untouched)."""
     cfg = load_config()
     net = cfg["network"]
     if args.transport:
@@ -376,6 +412,9 @@ def run(args):
     transport, dtype, psize = net["transport"], net["smashed_dtype"], net["packet_size_bytes"]
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S") + f"_{transport}"
     logs = cfg["paths"]["logs"]
+    if getattr(args, "demo", False):
+        logs = os.path.join(cfg["paths"]["outputs"], "demo")
+        os.makedirs(logs, exist_ok=True)
     state_path = os.path.join(logs, "swarm_state.json")
     resume = args.resume or m["resume_state"]
     state = SwarmState.load(state_path, cfg) if resume and os.path.exists(state_path) else SwarmState.fresh(n_drones, cfg)
@@ -394,7 +433,8 @@ def run(args):
     append_rows(os.path.join(logs, "hop_log.csv"), HOP_COLUMNS, res["hop_rows"])
     print(f"\nBase Station exit code: {res['bs_rc']} | rows written to {os.path.join(logs, 'mission_log.csv')} "
           f"and hop_log.csv | state saved to {state_path}")
-    print("MISSION " + ("COMPLETED" if res["ok"] else "FAILED"))
+    print_summary(res["mission_rows"])
+    print("MISSION " + ("COMPLETED" if res["ok"] else "FAILED") + f"  (run_id {run_id})")
     return (0 if res["ok"] else 1), run_id
 
 
@@ -406,6 +446,8 @@ def main(argv=None):
     ap.add_argument("--dtype", choices=["float32", "float16", "int8"])
     ap.add_argument("--packet-size", type=int)
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--demo", action="store_true",
+                    help="write mission_log.csv, hop_log.csv, swarm_state.json to outputs/demo/ (not outputs/logs/)")
     rc, _ = run(ap.parse_args(argv))
     return rc
 

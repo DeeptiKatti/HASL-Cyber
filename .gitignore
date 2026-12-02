@@ -3,6 +3,7 @@ hasl-env/
 .venv/
 venv/
 dataset/
+demo_images/
 checkpoints/
 checkpoints.zip
 *.zip
@@ -23,6 +24,8 @@ outputs/tensors/
 outputs/compression/
 # per-process raw dumps of Phase 4 runs (large; summarised in outputs/logs/*.csv)
 outputs/runs/
+# jury-demo missions and replays (python -m experiments.run_mission --demo / experiments.demo_viz)
+outputs/demo/
 *.pt
 *.pth
 
