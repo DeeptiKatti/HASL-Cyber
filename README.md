@@ -78,6 +78,43 @@ ports 29500 + drone number (Base Station 29500).
 
 Results CSVs are appended (each run has its own `run_id`); the analysis scripts use the latest runs.
 
+## Demo
+
+A demo mission writes `mission_log.csv`, `hop_log.csv` and `swarm_state.json` to `outputs/demo/` (git-ignored),
+never to `outputs/logs/`, so no reported number changes. It ends with a per-source summary table.
+
+```
+python -m experiments.run_mission --demo --sources 3                 # one live mission (~30 s)
+python -m experiments.demo_viz                                      # animated replay of the latest demo run
+python -m experiments.demo_viz --save outputs/demo/mission_replay.mp4    # save it (OpenCV / .gif if no ffmpeg)
+```
+
+Replay a run that is already in the result logs (read-only; nothing in `outputs/logs/` is written):
+
+```
+python -m experiments.demo_viz --logs-dir outputs/logs --run-id <run_id>     # e.g. 20261121_175803_udp
+```
+
+Other options: `--speed 2` (faster playback), `--frame outputs/demo/frame.png` (save one still frame).
+The replay only shows values from the logs; anything not logged is shown as `n/a`. Drone positions come from
+`swarm_state.json` and are checked against the logged hop distances. Batteries of idle drones are shown only if
+that file belongs to the replayed run. The 224×224 inset needs the DOTA val images on disk.
+
+## UI
+
+A small local Streamlit page for live demos (works offline; `pip install streamlit`, tested with 1.67.0):
+
+```
+hasl-env\Scripts\streamlit run app/demo_app.py
+```
+
+Sidebar: pick TCP / UDP and 1-3 sources, then **Run mission** (runs `experiments.run_mission --demo` with
+`HF_HUB_OFFLINE=1`; console output in a collapsible box). The **Mission** tab shows the latest run in
+`outputs/demo/mission_log.csv` (averages + per-source table), the latest TCP and UDP runs side by side, and
+**Make replay** (`experiments.demo_viz --save outputs/demo/mission_replay_ui.mp4`). OpenCV writes mp4v, which
+browsers usually cannot play, so the page then gives the file path and an *Open in video player* button.
+The **Results** tab shows existing figures from `outputs/figures/`. The page only displays logged values.
+
 ## Status
 
 | Phase | Content | State |

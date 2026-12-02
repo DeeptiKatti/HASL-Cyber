@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
+from hasl.config import load_config
 from hasl.imaging import jpeg_codec as J
 from hasl.imaging import jpeg_tables as T
 
@@ -169,6 +170,11 @@ def test_deterministic():
     assert J.encode_jpeg(img, 50)[0] == J.encode_jpeg(img, 50)[0]
 
 
+_CFG = load_config()
+_DOTA_TILE = os.path.join(_CFG["paths"]["train_images"], _CFG["compression"]["tile"])
+
+
+@pytest.mark.skipif(not os.path.isfile(_DOTA_TILE), reason=f"DOTA tile not present: {_DOTA_TILE}")
 def test_real_dota_tile_close_to_opencv(cfg):
     """Same settings as OpenCV (q50, 4:2:0, standard tables) -> size within 2 %, PSNR within 0.2 dB."""
     rgb = _rgb(os.path.join(cfg["paths"]["train_images"], cfg["compression"]["tile"]))
